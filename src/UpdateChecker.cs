@@ -4,8 +4,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
+using System.Windows.Forms;
 
 namespace AntigravitySwitcher
 {
@@ -17,10 +19,14 @@ namespace AntigravitySwitcher
         public string ReleaseTitle { get; set; }
         public string ReleaseNotes { get; set; }
         public string ReleasePageUrl { get; set; }
+        public string SetupAssetName { get; set; }
         public string SetupDownloadUrl { get; set; }
         public long SetupSizeBytes { get; set; }
+        public string PortableAssetName { get; set; }
         public string PortableDownloadUrl { get; set; }
         public long PortableSizeBytes { get; set; }
+        public string ChecksumsDownloadUrl { get; set; }
+        public long ChecksumsSizeBytes { get; set; }
 
         public UpdateInfo()
         {
@@ -29,8 +35,11 @@ namespace AntigravitySwitcher
             ReleaseTitle = "";
             ReleaseNotes = "";
             ReleasePageUrl = "";
+            SetupAssetName = "";
             SetupDownloadUrl = "";
+            PortableAssetName = "";
             PortableDownloadUrl = "";
+            ChecksumsDownloadUrl = "";
         }
     }
 
@@ -40,6 +49,7 @@ namespace AntigravitySwitcher
         private const string LatestReleaseApiUrl = "https://api.github.com/repos/RahmanTabeshan/Antigravity-Switcher/releases/latest";
         private const string TrustedRepoPathPrefix = "/RahmanTabeshan/Antigravity-Switcher/";
         private const int MaxReleaseNotesLength = 2500;
+        private const long MaxDownloadBytes = 50L * 1024L * 1024L;
 
         public static bool IsTrustedReleaseUrl(string url)
         {
@@ -49,6 +59,61 @@ namespace AntigravitySwitcher
             if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
             if (!string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase)) return false;
             return uri.AbsolutePath.StartsWith(TrustedRepoPathPrefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool IsTrustedDownloadHost(Uri uri)
+        {
+            if (uri == null) return false;
+            if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
+            string host = uri.Host ?? "";
+            if (string.Equals(host, "github.com", StringComparison.OrdinalIgnoreCase)) return true;
+            return host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsInstalledCopy()
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(Application.ExecutablePath);
+                if (string.IsNullOrEmpty(dir)) return false;
+                return File.Exists(Path.Combine(dir, "unins000.exe"));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool CanWriteToDirectory(string dirPath)
+        {
+            if (string.IsNullOrWhiteSpace(dirPath)) return false;
+            string probe = Path.Combine(dirPath, ".agy_write_probe_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                using (var fs = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    fs.WriteByte(0);
+                }
+                File.Delete(probe);
+                return true;
+            }
+            catch
+            {
+                try { if (File.Exists(probe)) File.Delete(probe); } catch { }
+                return false;
+            }
+        }
+
+        private static void EnsureTls12()
+        {
+            try
+            {
+                // Enable TLS 1.2 (3072) on .NET Framework 4.0+ without requiring 4.5+ enum symbol at compile time
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+            }
+            catch
+            {
+            }
         }
 
         public static string NormalizeVersionString(string version)
@@ -104,14 +169,7 @@ namespace AntigravitySwitcher
             errorMessage = null;
             try
             {
-                // Enable TLS 1.2 (3072) on .NET Framework 4.0+ without requiring 4.5+ enum symbol at compile time
-                try
-                {
-                    ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
-                }
-                catch
-                {
-                }
+                EnsureTls12();
 
                 var req = (HttpWebRequest)WebRequest.Create(LatestReleaseApiUrl);
                 req.Method = "GET";
@@ -238,14 +296,21 @@ namespace AntigravitySwitcher
                         if (name.IndexOf("Setup", StringComparison.OrdinalIgnoreCase) >= 0 &&
                             name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                         {
+                            info.SetupAssetName = name;
                             info.SetupDownloadUrl = url;
                             info.SetupSizeBytes = size;
                         }
                         else if (name.IndexOf("Portable", StringComparison.OrdinalIgnoreCase) >= 0 &&
                                  name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                         {
+                            info.PortableAssetName = name;
                             info.PortableDownloadUrl = url;
                             info.PortableSizeBytes = size;
+                        }
+                        else if (string.Equals(name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                        {
+                            info.ChecksumsDownloadUrl = url;
+                            info.ChecksumsSizeBytes = size;
                         }
                     }
                 }
@@ -257,6 +322,240 @@ namespace AntigravitySwitcher
                 errorMessage = I18n.T("پردازش اطلاعات آپدیت ناموفق بود: ", "Failed to parse release info: ") + ex.Message;
                 return null;
             }
+        }
+
+        internal static Dictionary<string, string> ParseSha256Sums(string content)
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(content)) return map;
+            string[] lines = content.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string rawLine in lines)
+            {
+                string line = rawLine.Trim();
+                if (line.Length < 66) continue;
+                int spaceIdx = line.IndexOfAny(new[] { ' ', '\t' });
+                if (spaceIdx != 64) continue;
+                string hash = line.Substring(0, 64).Trim();
+                string fileName = line.Substring(spaceIdx).Trim();
+                if (fileName.StartsWith("*")) fileName = fileName.Substring(1).Trim();
+                if (!IsHex64(hash) || fileName.Length == 0) continue;
+                map[Path.GetFileName(fileName)] = hash.ToLowerInvariant();
+            }
+            return map;
+        }
+
+        private static bool IsHex64(string value)
+        {
+            if (value == null || value.Length != 64) return false;
+            for (int i = 0; i < 64; i++)
+            {
+                char c = value[i];
+                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        internal static string ComputeFileSha256Hex(string filePath)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                var sb = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash)
+                {
+                    sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+                }
+                return sb.ToString();
+            }
+        }
+
+        internal static bool VerifyFileSha256(string filePath, string expectedHex)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath) || !IsHex64(expectedHex))
+                return false;
+            string actual = ComputeFileSha256Hex(filePath);
+            return string.Equals(actual, expectedHex.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string CreateTempUpdateDir()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "AntigravitySwitcherUpdate", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+
+        public static bool DownloadFileWithProgress(
+            string url,
+            string destPath,
+            long expectedSizeBytes,
+            Action<int, long, long> onProgress,
+            Func<bool> isCancelled,
+            out string errorMessage)
+        {
+            errorMessage = null;
+            if (!IsTrustedReleaseUrl(url))
+            {
+                errorMessage = I18n.T("نشانی دانلود نامعتبر یا غیرمعتبر است.", "Untrusted download URL.");
+                return false;
+            }
+            if (expectedSizeBytes > MaxDownloadBytes)
+            {
+                errorMessage = I18n.T("حجم فایل آپدیت بیش از حد مجاز است.", "Update file size exceeds safety limit.");
+                return false;
+            }
+
+            string partPath = destPath + ".part";
+            try
+            {
+                EnsureTls12();
+                string dir = Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.UserAgent = "Antigravity-Switcher/" + NormalizeVersionString(Program.GetAppVersion());
+                req.Timeout = 15000;
+                req.ReadWriteTimeout = 30000;
+                req.AllowAutoRedirect = true;
+
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    if (!IsTrustedDownloadHost(resp.ResponseUri))
+                    {
+                        errorMessage = I18n.T("مسیر تغییر‌یافتهٔ دانلود مورد تأیید نیست.", "Download redirected to an untrusted host.");
+                        return false;
+                    }
+                    long total = resp.ContentLength > 0 ? resp.ContentLength : expectedSizeBytes;
+                    if (total > MaxDownloadBytes)
+                    {
+                        errorMessage = I18n.T("حجم فایل آپدیت بیش از حد مجاز است.", "Update file size exceeds safety limit.");
+                        return false;
+                    }
+
+                    using (Stream net = resp.GetResponseStream())
+                    using (var fs = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        if (net == null)
+                        {
+                            errorMessage = I18n.T("جریان دانلود در دسترس نیست.", "Download stream unavailable.");
+                            return false;
+                        }
+                        byte[] buf = new byte[32768];
+                        long received = 0;
+                        int lastPct = -1;
+                        int n;
+                        while ((n = net.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            if (isCancelled != null && isCancelled())
+                            {
+                                errorMessage = I18n.T("دانلود لغو شد.", "Download cancelled.");
+                                return false;
+                            }
+                            received += n;
+                            if (received > MaxDownloadBytes)
+                            {
+                                errorMessage = I18n.T("حجم فایل آپدیت بیش از حد مجاز است.", "Update file size exceeds safety limit.");
+                                return false;
+                            }
+                            fs.Write(buf, 0, n);
+                            if (onProgress != null)
+                            {
+                                int pct = total > 0 ? (int)Math.Min(100, (received * 100L) / total) : -1;
+                                if (pct != lastPct || total <= 0)
+                                {
+                                    lastPct = pct;
+                                    onProgress(pct, received, total);
+                                }
+                            }
+                        }
+                        fs.Flush(true);
+                    }
+                }
+
+                if (File.Exists(destPath)) File.Delete(destPath);
+                File.Move(partPath, destPath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = I18n.T("دانلود فایل آپدیت ناموفق بود: ", "Failed to download update: ") + ex.Message;
+                return false;
+            }
+            finally
+            {
+                try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
+            }
+        }
+
+        public static void LaunchSetupInstaller(string setupExePath)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = setupExePath,
+                Arguments = "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS",
+                WorkingDirectory = Path.GetDirectoryName(setupExePath),
+                UseShellExecute = true
+            };
+            Process.Start(psi);
+        }
+
+        internal static string BuildPortableReplaceScript(int currentPid, string stagedExePath, string targetExePath, string tempDir)
+        {
+            Func<string, string> esc = s => (s ?? "").Replace("'", "''");
+            return
+                "$ErrorActionPreference = 'SilentlyContinue'\n" +
+                "$parentPid = " + currentPid.ToString(CultureInfo.InvariantCulture) + "\n" +
+                "$staged = '" + esc(stagedExePath) + "'\n" +
+                "$target = '" + esc(targetExePath) + "'\n" +
+                "$bak = $target + '.old'\n" +
+                "$tmpDir = '" + esc(tempDir) + "'\n" +
+                "$deadline = (Get-Date).AddSeconds(30)\n" +
+                "while ((Get-Date) -lt $deadline) {\n" +
+                "  if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }\n" +
+                "  Start-Sleep -Milliseconds 250\n" +
+                "}\n" +
+                "$replaced = $false\n" +
+                "for ($i = 0; $i -lt 12; $i++) {\n" +
+                "  try {\n" +
+                "    if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force }\n" +
+                "    if (Test-Path -LiteralPath $target) { Move-Item -LiteralPath $target -Destination $bak -Force }\n" +
+                "    Copy-Item -LiteralPath $staged -Destination $target -Force\n" +
+                "    $replaced = $true\n" +
+                "    break\n" +
+                "  } catch {\n" +
+                "    if (-not (Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $bak)) {\n" +
+                "      Move-Item -LiteralPath $bak -Destination $target -Force\n" +
+                "    }\n" +
+                "    Start-Sleep -Milliseconds 300\n" +
+                "  }\n" +
+                "}\n" +
+                "if ($replaced) {\n" +
+                "  Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target)\n" +
+                "  Start-Sleep -Seconds 1\n" +
+                "  if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force }\n" +
+                "} elseif (Test-Path -LiteralPath $target) {\n" +
+                "  Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target)\n" +
+                "}\n" +
+                "if ($tmpDir -and (Test-Path -LiteralPath $tmpDir)) { Remove-Item -LiteralPath $tmpDir -Recurse -Force }\n";
+        }
+
+        public static void LaunchPortableSelfReplace(string stagedExePath, string targetExePath, string tempDir)
+        {
+            int pid = Process.GetCurrentProcess().Id;
+            string script = BuildPortableReplaceScript(pid, stagedExePath, targetExePath, tempDir);
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " + encoded,
+                WorkingDirectory = Path.GetTempPath(),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            Process.Start(psi);
         }
 
         public static string FormatFileSize(long bytes)

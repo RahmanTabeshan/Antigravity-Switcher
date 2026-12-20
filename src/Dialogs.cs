@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.IO;
 using System.Windows.Forms;
 
 namespace AntigravitySwitcher
@@ -874,10 +875,33 @@ namespace AntigravitySwitcher
 
     internal sealed class UpdateDialog : Form
     {
-        public UpdateDialog(UpdateInfo info)
+        private readonly UpdateInfo _info;
+        private readonly Func<bool> _canStartInstall;
+        private readonly Action _requestExitForUpdate;
+        private readonly Label _lblStatus;
+        private readonly Panel _progressBar;
+        private readonly ModernButton _btnInstall;
+        private readonly ModernButton _btnPage;
+        private readonly ModernButton _btnClose;
+
+        private bool _isDownloading;
+        private bool _cancelRequested;
+        private bool _launchingUpdate;
+        private int _progressPct;
+        private string _tempDir;
+
+        public UpdateDialog(UpdateInfo info, Func<bool> canStartInstall, Action requestExitForUpdate)
         {
             if (info == null) throw new ArgumentNullException("info");
+            _info = info;
+            _canStartInstall = canStartInstall;
+            _requestExitForUpdate = requestExitForUpdate;
             bool rtl = I18n.IsRtl;
+
+            bool isInstalled = UpdateChecker.IsInstalledCopy();
+            string modeLabel = isInstalled
+                ? I18n.T("حالت نصب: نصبی (Setup) — آپدیت خودکار و بازراه‌اندازی", "Mode: Installed (Setup) — silent upgrade & restart")
+                : I18n.T("حالت نصب: پرتابل (Portable) — جایگزینی امن و بازراه‌اندازی", "Mode: Portable — safe self-replace & restart");
 
             Text = I18n.T("به‌روزرسانی برنامه", "Software Update");
             StartPosition = FormStartPosition.CenterParent;
@@ -887,7 +911,7 @@ namespace AntigravitySwitcher
             ShowInTaskbar = false;
             BackColor = Theme.BgWindow;
             ForeColor = Theme.TextPrimary;
-            ClientSize = new Size(520, 410);
+            ClientSize = new Size(520, 448);
             Font = Theme.CreateFont(9.5f, FontStyle.Regular);
             RightToLeft = RightToLeft.No;
             RightToLeftLayout = false;
@@ -897,7 +921,7 @@ namespace AntigravitySwitcher
             var header = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 76,
+                Height = 82,
                 BackColor = Theme.BgHeader
             };
             header.Paint += (s, e) =>
@@ -911,13 +935,13 @@ namespace AntigravitySwitcher
             var lblTitle = new Label
             {
                 Text = I18n.T(
-                    "نسخهٔ جدید v" + info.LatestVersion + " منتشر شده است!",
-                    "New version v" + info.LatestVersion + " is available!"
+                    "نسخهٔ جدید v" + info.LatestVersion + " آماده است!",
+                    "Update Available: v" + info.LatestVersion
                 ),
-                Location = new Point(22, 14),
+                Location = new Point(22, 12),
                 Size = new Size(476, 26),
                 Font = Theme.CreateFont(11.5f, FontStyle.Bold),
-                ForeColor = Theme.AccentGreen,
+                ForeColor = Theme.AccentRed,
                 RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
                 TextAlign = ContentAlignment.MiddleLeft
             };
@@ -925,41 +949,56 @@ namespace AntigravitySwitcher
             var lblVersions = new Label
             {
                 Text = I18n.T(
-                    "نسخهٔ فعلی: v" + info.CurrentVersion + "  ←  نسخهٔ جدید: v" + info.LatestVersion,
-                    "Current: v" + info.CurrentVersion + "  →  Latest: v" + info.LatestVersion
+                    "نسخهٔ فعلی: v" + info.CurrentVersion + "  ←  نسخهٔ جدید: v" + info.LatestVersion + "   •   اکانت‌ها و تنظیمات حفظ می‌شوند",
+                    "Current: v" + info.CurrentVersion + "  →  Latest: v" + info.LatestVersion + "   •   Accounts & settings preserved"
                 ),
-                Location = new Point(22, 42),
-                Size = new Size(476, 22),
-                Font = Theme.CreateFont(8.8f, FontStyle.Regular),
+                Location = new Point(22, 39),
+                Size = new Size(476, 20),
+                Font = Theme.CreateFont(8.4f, FontStyle.Regular),
                 ForeColor = Theme.TextSecondary,
+                RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+
+            var lblMode = new Label
+            {
+                Text = modeLabel,
+                Location = new Point(22, 58),
+                Size = new Size(476, 18),
+                Font = Theme.CreateFont(7.8f, FontStyle.Regular),
+                ForeColor = Theme.TextMuted,
                 RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
                 TextAlign = ContentAlignment.MiddleLeft
             };
             header.Controls.Add(lblTitle);
             header.Controls.Add(lblVersions);
+            header.Controls.Add(lblMode);
 
             var body = new Panel
             {
                 Dock = DockStyle.Fill,
                 BackColor = Theme.BgWindow,
-                Padding = new Padding(22, 14, 22, 12)
+                Padding = new Padding(22, 12, 22, 10)
             };
 
-            var lblNotes = new Label
+            var lblPrompt = new Label
             {
-                Text = I18n.T("تغییرات این نسخه:", "Release notes:"),
-                Location = new Point(22, 12),
+                Text = I18n.T(
+                    "آیا مایلید این آپدیت با تأیید امنیتی SHA-256 دانلود و نصب شود؟",
+                    "Download and install this update with SHA-256 verification?"
+                ),
+                Location = new Point(22, 10),
                 Size = new Size(476, 22),
-                Font = Theme.CreateFont(9f, FontStyle.Bold),
-                ForeColor = Theme.TextSecondary,
+                Font = Theme.CreateFont(8.8f, FontStyle.Bold),
+                ForeColor = Theme.TextPrimary,
                 RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
                 TextAlign = ContentAlignment.MiddleLeft
             };
 
             var notesFrame = new Panel
             {
-                Location = new Point(22, 38),
-                Size = new Size(476, 222),
+                Location = new Point(22, 36),
+                Size = new Size(476, 210),
                 BackColor = Theme.BgInput,
                 Padding = new Padding(10, 8, 10, 8)
             };
@@ -980,15 +1019,61 @@ namespace AntigravitySwitcher
                 ScrollBars = ScrollBars.Vertical,
                 BackColor = Theme.BgInput,
                 ForeColor = Theme.TextPrimary,
-                Font = Theme.CreateFont(8.8f, FontStyle.Regular),
+                Font = Theme.CreateFont(8.6f, FontStyle.Regular),
                 Text = string.IsNullOrWhiteSpace(info.ReleaseNotes)
                     ? I18n.T("جزئیات تغییرات در صفحهٔ GitHub Release موجود است.", "See the GitHub Release page for full details.")
                     : info.ReleaseNotes,
                 AccessibleName = I18n.T("تغییرات نسخه", "Release notes")
             };
             notesFrame.Controls.Add(notesBox);
-            body.Controls.Add(lblNotes);
+
+            _lblStatus = new Label
+            {
+                Location = new Point(22, 254),
+                Size = new Size(476, 20),
+                Font = Theme.CreateFont(8.2f, FontStyle.Regular),
+                ForeColor = Theme.TextSecondary,
+                RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Text = ""
+            };
+
+            _progressBar = new Panel
+            {
+                Location = new Point(22, 278),
+                Size = new Size(476, 10),
+                BackColor = Color.Transparent,
+                Visible = false
+            };
+            Theme.EnableDoubleBuffering(_progressBar);
+            _progressBar.Paint += (s, e) =>
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var track = new RectangleF(0, 0, _progressBar.Width, _progressBar.Height);
+                using (GraphicsPath tp = Theme.CreateRoundRect(track, 5))
+                using (var tb = new SolidBrush(Theme.BgTrack))
+                {
+                    g.FillPath(tb, tp);
+                }
+                int pct = Math.Max(0, Math.Min(100, _progressPct));
+                if (pct > 0)
+                {
+                    float w = Math.Max(10f, (_progressBar.Width * pct) / 100f);
+                    float x = rtl ? (_progressBar.Width - w) : 0f;
+                    var fill = new RectangleF(x, 0, w, _progressBar.Height);
+                    using (GraphicsPath fp = Theme.CreateRoundRect(fill, 5))
+                    using (var fb = new SolidBrush(Theme.AccentGreen))
+                    {
+                        g.FillPath(fb, fp);
+                    }
+                }
+            };
+
+            body.Controls.Add(lblPrompt);
             body.Controls.Add(notesFrame);
+            body.Controls.Add(_lblStatus);
+            body.Controls.Add(_progressBar);
 
             var footer = new Panel
             {
@@ -1021,49 +1106,43 @@ namespace AntigravitySwitcher
                 footer.Controls.Add(btn);
             };
 
-            string setupSize = UpdateChecker.FormatFileSize(info.SetupSizeBytes);
-            string setupText = I18n.T("دانلود نصبی", "Download Setup") + (setupSize.Length > 0 ? " (" + setupSize + ")" : "");
-            if (!string.IsNullOrEmpty(info.SetupDownloadUrl))
+            string targetUrl = isInstalled ? info.SetupDownloadUrl : info.PortableDownloadUrl;
+            long targetSize = isInstalled ? info.SetupSizeBytes : info.PortableSizeBytes;
+            bool canAutoInstall = !string.IsNullOrEmpty(targetUrl) && !string.IsNullOrEmpty(info.ChecksumsDownloadUrl);
+
+            string sizeStr = UpdateChecker.FormatFileSize(targetSize);
+            _btnInstall = new ModernButton
             {
-                var btnSetup = new ModernButton
-                {
-                    Text = setupText,
-                    Size = new Size(156, 36),
-                    FillColor = Theme.PrimaryGreenFill,
-                    HoverFillColor = Theme.PrimaryGreenHover,
-                    BorderColor = Theme.PrimaryGreenFill,
-                    TextColor = Color.White,
-                    Font = Theme.CreateFont(8.8f, FontStyle.Bold),
-                    CornerRadius = 9,
-                    RtlText = rtl
-                };
-                btnSetup.Click += (s, e) => OpenUrlSafe(info.SetupDownloadUrl);
-                placeBtn(btnSetup);
-                AcceptButton = btnSetup;
+                Text = I18n.T("دانلود و نصب", "Download & Install") + (sizeStr.Length > 0 ? " (" + sizeStr + ")" : ""),
+                Size = new Size(188, 36),
+                FillColor = Theme.PrimaryGreenFill,
+                HoverFillColor = Theme.PrimaryGreenHover,
+                BorderColor = Theme.PrimaryGreenFill,
+                TextColor = Color.White,
+                Font = Theme.CreateFont(8.8f, FontStyle.Bold),
+                CornerRadius = 9,
+                RtlText = rtl,
+                Enabled = canAutoInstall
+            };
+            _btnInstall.Click += (s, e) => StartInAppUpdate(isInstalled);
+            if (canAutoInstall)
+            {
+                placeBtn(_btnInstall);
+                AcceptButton = _btnInstall;
+            }
+            else
+            {
+                _lblStatus.ForeColor = Theme.AccentAmber;
+                _lblStatus.Text = I18n.T(
+                    "بستهٔ خودکار یا فایل SHA256SUMS.txt برای این نسخه پیدا نشد — از صفحهٔ انتشار دانلود کنید.",
+                    "Auto-update package or SHA256SUMS.txt missing — please download from Release Page."
+                );
             }
 
-            if (!string.IsNullOrEmpty(info.PortableDownloadUrl))
+            _btnPage = new ModernButton
             {
-                var btnPortable = new ModernButton
-                {
-                    Text = I18n.T("پرتابل", "Portable"),
-                    Size = new Size(92, 36),
-                    FillColor = Theme.BgSurface,
-                    HoverFillColor = Theme.BgCardHover,
-                    BorderColor = Theme.BorderStrong,
-                    TextColor = Theme.TextPrimary,
-                    Font = Theme.CreateFont(8.8f, FontStyle.Bold),
-                    CornerRadius = 9,
-                    RtlText = rtl
-                };
-                btnPortable.Click += (s, e) => OpenUrlSafe(info.PortableDownloadUrl);
-                placeBtn(btnPortable);
-            }
-
-            var btnPage = new ModernButton
-            {
-                Text = I18n.T("صفحهٔ انتشار", "Release Page"),
-                Size = new Size(112, 36),
+                Text = I18n.T("صفحهٔ تغییرات", "Release Page"),
+                Size = new Size(116, 36),
                 FillColor = Theme.BgSurface,
                 HoverFillColor = Theme.BgCardHover,
                 BorderColor = Theme.BorderStrong,
@@ -1072,14 +1151,14 @@ namespace AntigravitySwitcher
                 CornerRadius = 9,
                 RtlText = rtl
             };
-            btnPage.Click += (s, e) => OpenUrlSafe(info.ReleasePageUrl);
-            placeBtn(btnPage);
-            if (AcceptButton == null) AcceptButton = btnPage;
+            _btnPage.Click += (s, e) => OpenUrlSafe(info.ReleasePageUrl);
+            placeBtn(_btnPage);
+            if (AcceptButton == null) AcceptButton = _btnPage;
 
-            var btnClose = new ModernButton
+            _btnClose = new ModernButton
             {
-                Text = I18n.T("بستن", "Close"),
-                Size = new Size(76, 36),
+                Text = I18n.T("فعلاً نه", "Later"),
+                Size = new Size(86, 36),
                 FillColor = Theme.BgSurface,
                 HoverFillColor = Theme.BgCardHover,
                 BorderColor = Theme.Border,
@@ -1088,13 +1167,266 @@ namespace AntigravitySwitcher
                 CornerRadius = 9,
                 RtlText = rtl
             };
-            btnClose.Click += (s, e) => Close();
-            placeBtn(btnClose);
-            CancelButton = btnClose;
+            _btnClose.Click += (s, e) =>
+            {
+                if (_isDownloading)
+                {
+                    _cancelRequested = true;
+                    _lblStatus.Text = I18n.T("در حال لغو دانلود…", "Cancelling download…");
+                }
+                else
+                {
+                    Close();
+                }
+            };
+            placeBtn(_btnClose);
+            CancelButton = _btnClose;
 
             Controls.Add(body);
             Controls.Add(footer);
             Controls.Add(header);
+        }
+
+        private void StartInAppUpdate(bool isInstalled)
+        {
+            if (_isDownloading) return;
+            if (_canStartInstall != null && !_canStartInstall())
+            {
+                ModernDialog.ShowInfo(
+                    this,
+                    Text,
+                    I18n.T(
+                        "یک عملیات سوییچ اکانت یا همگام‌سازی سهمیه در حال اجرا است. لطفاً پس از پایان آن دوباره تلاش کنید.",
+                        "An account switch or quota sync is currently running. Please try again after it finishes."
+                    ),
+                    ModernDialogKind.Warning
+                );
+                return;
+            }
+
+            if (!isInstalled)
+            {
+                string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
+                if (!UpdateChecker.CanWriteToDirectory(exeDir))
+                {
+                    ModernDialog.ShowInfo(
+                        this,
+                        Text,
+                        I18n.T(
+                            "پوشهٔ فعلی برنامه قابل نوشتن نیست. لطفاً فایل را از صفحهٔ انتشار دانلود کنید یا نسخهٔ نصبی (Setup) را استفاده نمایید.",
+                            "The current app folder is read-only. Please download from the Release Page or use the Setup installer."
+                        ),
+                        ModernDialogKind.Warning
+                    );
+                    return;
+                }
+            }
+
+            string assetName = isInstalled ? _info.SetupAssetName : _info.PortableAssetName;
+            string assetUrl = isInstalled ? _info.SetupDownloadUrl : _info.PortableDownloadUrl;
+            long assetSize = isInstalled ? _info.SetupSizeBytes : _info.PortableSizeBytes;
+            string checksumsUrl = _info.ChecksumsDownloadUrl;
+            long checksumsSize = _info.ChecksumsSizeBytes;
+
+            _isDownloading = true;
+            _cancelRequested = false;
+            _progressPct = 0;
+            _progressBar.Visible = true;
+            _progressBar.Invalidate();
+            _btnInstall.Enabled = false;
+            _btnPage.Enabled = false;
+            _btnClose.Text = I18n.T("لغو", "Cancel");
+            _lblStatus.ForeColor = Theme.TextSecondary;
+            _lblStatus.Text = I18n.T("در حال دانلود نسخهٔ v" + _info.LatestVersion + "…", "Downloading v" + _info.LatestVersion + "…");
+
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string tempDir = null;
+                string err = null;
+                bool readyToLaunch = false;
+                string stagedExe = null;
+
+                try
+                {
+                    tempDir = UpdateChecker.CreateTempUpdateDir();
+                    _tempDir = tempDir;
+
+                    string sumsPath = Path.Combine(tempDir, "SHA256SUMS.txt");
+                    if (!UpdateChecker.DownloadFileWithProgress(checksumsUrl, sumsPath, checksumsSize, null, () => _cancelRequested, out err))
+                    {
+                        return;
+                    }
+
+                    var sums = UpdateChecker.ParseSha256Sums(File.ReadAllText(sumsPath, System.Text.Encoding.UTF8));
+                    string expectedHash;
+                    if (!sums.TryGetValue(assetName, out expectedHash))
+                    {
+                        err = I18n.T(
+                            "هش SHA-256 برای فایل «" + assetName + "» در SHA256SUMS.txt یافت نشد. نصب خودکار متوقف شد.",
+                            "SHA-256 checksum for \"" + assetName + "\" was not found in SHA256SUMS.txt. Automatic install aborted."
+                        );
+                        return;
+                    }
+
+                    stagedExe = Path.Combine(tempDir, assetName);
+                    bool downloaded = UpdateChecker.DownloadFileWithProgress(
+                        assetUrl,
+                        stagedExe,
+                        assetSize,
+                        (pct, rec, total) =>
+                        {
+                            if (!IsDisposed && IsHandleCreated)
+                            {
+                                try
+                                {
+                                    BeginInvoke(new Action(() =>
+                                    {
+                                        _progressPct = pct >= 0 ? pct : 0;
+                                        _progressBar.Invalidate();
+                                        string label = pct >= 0
+                                            ? I18n.T("در حال دانلود نسخهٔ v" + _info.LatestVersion + "… ", "Downloading v" + _info.LatestVersion + "… ") + pct + "% (" + UpdateChecker.FormatFileSize(rec) + " / " + UpdateChecker.FormatFileSize(total) + ")"
+                                            : I18n.T("در حال دانلود نسخهٔ v" + _info.LatestVersion + "… ", "Downloading v" + _info.LatestVersion + "… ") + UpdateChecker.FormatFileSize(rec);
+                                        _lblStatus.Text = label;
+                                    }));
+                                }
+                                catch { }
+                            }
+                        },
+                        () => _cancelRequested,
+                        out err
+                    );
+                    if (!downloaded) return;
+
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        try
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                _progressPct = 100;
+                                _progressBar.Invalidate();
+                                _lblStatus.Text = I18n.T("در حال بررسی صحت فایل (SHA-256)…", "Verifying file integrity (SHA-256)…");
+                            }));
+                        }
+                        catch { }
+                    }
+
+                    if (!UpdateChecker.VerifyFileSha256(stagedExe, expectedHash))
+                    {
+                        try { if (File.Exists(stagedExe)) File.Delete(stagedExe); } catch { }
+                        err = I18n.T(
+                            "صحت فایل دانلودشده تأیید نشد و برای ایمنی حذف گردید. لطفاً دوباره تلاش کنید یا فایل را مستقیم از GitHub دریافت کنید.",
+                            "Downloaded file SHA-256 verification failed and the file was deleted for safety. Please retry or download directly from GitHub."
+                        );
+                        return;
+                    }
+
+                    readyToLaunch = true;
+                }
+                catch (Exception ex)
+                {
+                    err = I18n.T("خطا در آماده‌سازی آپدیت: ", "Failed to prepare update: ") + ex.Message;
+                }
+                finally
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        try
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                _isDownloading = false;
+                                if (readyToLaunch && !string.IsNullOrEmpty(stagedExe))
+                                {
+                                    // Final safety check before closing and launching updater
+                                    if (_canStartInstall != null && !_canStartInstall())
+                                    {
+                                        CleanupTempDir();
+                                        ResetUiAfterFailure(I18n.T(
+                                            "یک عملیات سوییچ یا همگام‌سازی تازه شروع شد. لطفاً پس از اتمام آن دوباره تلاش کنید.",
+                                            "A switch or sync operation just started. Please retry installing the update after it finishes."
+                                        ));
+                                        return;
+                                    }
+
+                                    try
+                                    {
+                                        _lblStatus.ForeColor = Theme.AccentGreen;
+                                        _lblStatus.Text = isInstalled
+                                            ? I18n.T("در حال اجرای نصاب و بازراه‌اندازی برنامه…", "Launching installer and restarting…")
+                                            : I18n.T("در حال جایگزینی فایل و بازراه‌اندازی برنامه…", "Replacing executable and restarting…");
+                                        _launchingUpdate = true;
+
+                                        if (isInstalled)
+                                        {
+                                            UpdateChecker.LaunchSetupInstaller(stagedExe);
+                                        }
+                                        else
+                                        {
+                                            UpdateChecker.LaunchPortableSelfReplace(stagedExe, Application.ExecutablePath, tempDir);
+                                        }
+
+                                        Close();
+                                        if (_requestExitForUpdate != null) _requestExitForUpdate();
+                                    }
+                                    catch (Exception launchEx)
+                                    {
+                                        _launchingUpdate = false;
+                                        CleanupTempDir();
+                                        ResetUiAfterFailure(I18n.T("اجرای نصاب ناموفق بود: ", "Failed to launch updater: ") + launchEx.Message);
+                                    }
+                                }
+                                else
+                                {
+                                    CleanupTempDir();
+                                    ResetUiAfterFailure(err ?? I18n.T("آپدیت ناموفق بود.", "Update failed."));
+                                }
+                            }));
+                        }
+                        catch
+                        {
+                            if (!readyToLaunch) CleanupTempDir();
+                        }
+                    }
+                    else if (!readyToLaunch)
+                    {
+                        CleanupTempDir();
+                    }
+                }
+            });
+        }
+
+        private void ResetUiAfterFailure(string message)
+        {
+            _progressBar.Visible = false;
+            _btnInstall.Enabled = true;
+            _btnPage.Enabled = true;
+            _btnClose.Text = I18n.T("فعلاً نه", "Later");
+            _lblStatus.ForeColor = _cancelRequested ? Theme.TextMuted : Theme.AccentAmber;
+            _lblStatus.Text = message;
+        }
+
+        private void CleanupTempDir()
+        {
+            string dir = _tempDir;
+            _tempDir = null;
+            if (string.IsNullOrEmpty(dir)) return;
+            try
+            {
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            }
+            catch
+            {
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (_isDownloading && !_launchingUpdate)
+            {
+                _cancelRequested = true;
+            }
+            base.OnFormClosing(e);
         }
 
         private void OpenUrlSafe(string url)

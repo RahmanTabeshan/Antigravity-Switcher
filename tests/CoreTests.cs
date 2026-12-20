@@ -56,6 +56,8 @@ namespace AntigravitySwitcherTests
                 Run("ProfileStore.MutateConfigLockedAndEmailSync", delegate { TestMutateConfigLocked(tempRoot); });
                 Run("Program.MergeQuotaMissingProfile", delegate { TestMergeQuotaMissingProfile(tempRoot); });
                 Run("UpdateChecker.CompareParseAndTrust", TestUpdateChecker);
+                Run("UpdateChecker.Sha256HostAndScript", delegate { TestUpdateInstallerHelpers(tempRoot); });
+                Run("SwitcherConfig.AutoCheckUpdatesBackCompat", delegate { TestAutoCheckUpdatesBackCompat(tempRoot); });
 
                 Run("I18n.NormalizeAndLabels", TestI18n);
                 Run("Theme.ModesMaskAndDates", TestThemeHelpers);
@@ -857,6 +859,62 @@ namespace AntigravitySwitcherTests
             AssertEqual("", info.PortableDownloadUrl, "Untrusted portable asset URL must be dropped");
             AssertEqual("2.3 MB", UpdateChecker.FormatFileSize(2400000), "FormatFileSize MB mismatch");
             AssertEqual("761 KB", UpdateChecker.FormatFileSize(780000), "FormatFileSize KB mismatch");
+        }
+
+        private static void TestUpdateInstallerHelpers(string root)
+        {
+            Assert(UpdateChecker.IsTrustedDownloadHost(new Uri("https://github.com/a/b")), "github.com HTTPS allowed");
+            Assert(UpdateChecker.IsTrustedDownloadHost(new Uri("https://objects.githubusercontent.com/x")), "objects.githubusercontent.com allowed");
+            Assert(UpdateChecker.IsTrustedDownloadHost(new Uri("https://release-assets.githubusercontent.com/x")), "release-assets.githubusercontent.com allowed");
+            Assert(!UpdateChecker.IsTrustedDownloadHost(new Uri("http://github.com/a/b")), "HTTP must be rejected");
+            Assert(!UpdateChecker.IsTrustedDownloadHost(new Uri("https://evilgithubusercontent.com/x")), "Suffix spoof must be rejected");
+            Assert(!UpdateChecker.IsTrustedDownloadHost(new Uri("https://github.com.evil.com/x")), "Host spoof must be rejected");
+
+            string dir = NewSubDir(root, "sha-verify");
+            string file = Path.Combine(dir, "sample.bin");
+            File.WriteAllBytes(file, new byte[] { 0x61, 0x62, 0x63 });
+            string expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+            AssertEqual(expected, UpdateChecker.ComputeFileSha256Hex(file), "SHA-256 of 'abc' mismatch");
+            Assert(UpdateChecker.VerifyFileSha256(file, expected), "Valid SHA-256 must pass");
+            Assert(!UpdateChecker.VerifyFileSha256(file, "0000000000000000000000000000000000000000000000000000000000000000"), "Wrong SHA-256 must fail");
+
+            var sums = UpdateChecker.ParseSha256Sums(expected + "  Antigravity-Switcher-Setup-1.19.0.exe\ninvalid line\n" + expected.ToUpperInvariant() + " *Portable.exe");
+            Assert(sums.Count == 2, "Expected 2 valid checksum entries, got " + sums.Count);
+            AssertEqual(expected, sums["Antigravity-Switcher-Setup-1.19.0.exe"], "Parsed Setup hash mismatch");
+            AssertEqual(expected, sums["Portable.exe"], "Parsed Portable hash with * mismatch");
+
+            string jsonWithSums = "{" +
+                "\"tag_name\":\"v1.19.0\"," +
+                "\"html_url\":\"https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/tag/v1.19.0\"," +
+                "\"assets\":[" +
+                    "{\"name\":\"SHA256SUMS.txt\",\"size\":213,\"browser_download_url\":\"https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/download/v1.19.0/SHA256SUMS.txt\"}," +
+                    "{\"name\":\"Antigravity-Switcher-Setup-1.19.0.exe\",\"size\":2400000,\"browser_download_url\":\"https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/download/v1.19.0/Antigravity-Switcher-Setup-1.19.0.exe\"}" +
+                "]" +
+            "}";
+            string err;
+            UpdateInfo info = UpdateChecker.ParseReleaseJson(jsonWithSums, "1.18.1", out err);
+            Assert(!string.IsNullOrEmpty(info.ChecksumsDownloadUrl), "ChecksumsDownloadUrl must be populated");
+            AssertEqual("Antigravity-Switcher-Setup-1.19.0.exe", info.SetupAssetName, "SetupAssetName mismatch");
+
+            string script = UpdateChecker.BuildPortableReplaceScript(1234, @"C:\Temp\O'Brien\new.exe", @"C:\Apps\O'Brien\Antigravity Switcher.exe", @"C:\Temp\O'Brien");
+            Assert(script.Contains("O''Brien"), "Single quotes must be escaped in PowerShell script");
+            Assert(script.Contains(".old"), "Script must keep .old backup for rollback");
+            Assert(UpdateChecker.CanWriteToDirectory(dir), "Temp directory should be writable");
+        }
+
+        private static void TestAutoCheckUpdatesBackCompat(string root)
+        {
+            string dir = NewSubDir(root, "cfg-autoupdate");
+            var store = new ProfileStore(dir);
+            File.WriteAllText(store.ConfigPath, "{\"SchemaVersion\":1,\"ActiveProfileId\":\"default\",\"Profiles\":[{\"Id\":\"default\",\"Name\":\"Default\",\"IsDefaultSystemProfile\":true}]}", Encoding.UTF8);
+            string warn;
+            SwitcherConfig legacy = store.Load(out warn);
+            Assert(legacy.AutoCheckUpdates, "Older profiles.json omitting AutoCheckUpdates must default to true");
+
+            legacy.AutoCheckUpdates = false;
+            store.SaveAtomic(legacy);
+            SwitcherConfig disabled = store.Load(out warn);
+            Assert(!disabled.AutoCheckUpdates, "Explicit AutoCheckUpdates=false must persist");
         }
 
         private static void TestQuotaModels()

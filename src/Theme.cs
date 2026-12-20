@@ -1056,4 +1056,87 @@ namespace AntigravitySwitcher
             }
         }
     }
+
+    internal sealed class UpdateStatusButton : Control
+    {
+        private bool _hover;
+        private Color _dotColor = Theme.TextMuted;
+        private Color _borderColor = Theme.Border;
+        private Color _fillColor = Theme.BgSurface;
+        private Color _textColor = Theme.TextSecondary;
+        private bool _rtlText;
+
+        public Color DotColor { get { return _dotColor; } set { _dotColor = value; Invalidate(); } }
+        public Color BorderColor { get { return _borderColor; } set { _borderColor = value; Invalidate(); } }
+        public Color FillColor { get { return _fillColor; } set { _fillColor = value; Invalidate(); } }
+        public Color TextColor { get { return _textColor; } set { _textColor = value; Invalidate(); } }
+        public bool RtlText { get { return _rtlText; } set { _rtlText = value; Invalidate(); } }
+
+        public UpdateStatusButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor |
+                     ControlStyles.Selectable, true);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.PushButton;
+            Font = Theme.CreateFont(8.1f, FontStyle.Bold);
+            Size = new Size(138, 32);
+        }
+
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                if (Enabled) OnClick(EventArgs.Empty);
+            }
+            base.OnKeyDown(e);
+        }
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            Color bg = !Enabled ? Theme.BgDisabled : (_hover ? Theme.BgCardHover : _fillColor);
+            Color border = Focused ? Theme.AccentCyan : (_hover && Enabled ? Theme.BorderStrong : _borderColor);
+            Color fg = Enabled ? _textColor : Theme.TextMuted;
+
+            var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath path = Theme.CreateRoundRect(rect, 9))
+            {
+                using (var b = new SolidBrush(bg)) g.FillPath(b, path);
+                using (var p = new Pen(border, Focused ? 1.5f : 1f)) g.DrawPath(p, path);
+            }
+
+            // Status indicator light dot (right in RTL, left in LTR) with subtle glow halo
+            float dotSize = 8f;
+            float haloSize = 14f;
+            float dotCx = _rtlText ? (Width - 15f) : 15f;
+            float dotCy = Height / 2f;
+            using (var halo = new SolidBrush(Color.FromArgb(62, _dotColor.R, _dotColor.G, _dotColor.B)))
+            {
+                g.FillEllipse(halo, dotCx - haloSize / 2f, dotCy - haloSize / 2f, haloSize, haloSize);
+            }
+            using (var core = new SolidBrush(_dotColor))
+            {
+                g.FillEllipse(core, dotCx - dotSize / 2f, dotCy - dotSize / 2f, dotSize, dotSize);
+            }
+
+            Rectangle textRect = _rtlText
+                ? new Rectangle(8, 0, Width - 34, Height)
+                : new Rectangle(26, 0, Width - 34, Height);
+            TextFormatFlags tf = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                                 TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+            if (_rtlText) tf |= TextFormatFlags.RightToLeft;
+            TextRenderer.DrawText(g, Text, Font, textRect, fg, tf);
+        }
+    }
 }

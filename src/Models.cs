@@ -96,6 +96,7 @@ namespace AntigravitySwitcher
         public bool MinimizeToTray { get; set; }
         public bool CloseToTray { get; set; }
         public bool PrivacyMode { get; set; }
+        public bool AutoCheckUpdates { get; set; }
         public string ThemeMode { get; set; } // "dark", "light", "system"
         public string Language { get; set; }  // "fa", "en"
         public List<ProfileItem> Profiles { get; set; }
@@ -108,6 +109,7 @@ namespace AntigravitySwitcher
             MinimizeToTray = true;
             CloseToTray = true;
             PrivacyMode = false;
+            AutoCheckUpdates = true;
             ThemeMode = "dark";
             Language = "en";
             Profiles = new List<ProfileItem>();

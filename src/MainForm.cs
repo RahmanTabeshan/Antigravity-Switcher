@@ -81,6 +81,15 @@ namespace AntigravitySwitcher
 
     internal sealed class MainForm : Form
     {
+        private enum UpdateCheckState
+        {
+            Idle,
+            Checking,
+            UpToDate,
+            UpdateAvailable,
+            Error
+        }
+
         private readonly ProfileStore _store;
         private SwitcherConfig _config;
 
@@ -101,7 +110,7 @@ namespace AntigravitySwitcher
         private readonly ModernSelectBox _themeSelect;
         private readonly ModernSelectBox _langSelect;
         private readonly ModernButton _btnPrivacy;
-        private readonly ModernButton _btnUpdate;
+        private readonly UpdateStatusButton _btnUpdate;
         private readonly KpiCard _kpiCount;
         private readonly KpiCard _kpiActive;
         private readonly KpiCard _kpiQuota;
@@ -109,6 +118,8 @@ namespace AntigravitySwitcher
         private readonly NoHScrollPanel _cardsHost;
         private readonly Label _sectionLabel;
         private readonly ModernToggle _trayToggle;
+        private readonly ModernToggle _autoUpdateToggle;
+        private readonly Label _lblAutoUpdate;
         private readonly NotifyIcon _trayIcon;
         private ContextMenuStrip _trayMenu;
         private Font _trayBoldFont;
@@ -121,6 +132,9 @@ namespace AntigravitySwitcher
         private bool _isSwitchRunning;
         private bool _isCheckingUpdate;
         private bool _suppressTrayToggleEvent;
+        private bool _suppressAutoUpdateToggleEvent;
+        private bool _startupUpdateChecked;
+        private UpdateCheckState _updateState = UpdateCheckState.Idle;
         private UpdateInfo _availableUpdate;
         private DateTime _lastConfigWriteUtc = DateTime.MinValue;
         private bool _allowExit;
@@ -220,7 +234,7 @@ namespace AntigravitySwitcher
                 Cursor = Cursors.Hand
             };
             Theme.EnableDoubleBuffering(_versionBadge);
-            _versionBadge.Click += (s, e) => CheckForUpdatesAsync();
+            _versionBadge.Click += (s, e) => CheckForUpdatesAsync(true);
             _versionBadge.Paint += (s, e) =>
             {
                 Graphics g = e.Graphics;
@@ -277,15 +291,13 @@ namespace AntigravitySwitcher
             };
             _btnPrivacy.Click += (s, e) => TogglePrivacyMode();
 
-            // Next to Privacy: Check for Updates button
-            _btnUpdate = new ModernButton
+            // Next to Privacy: Update status indicator light + check/install button
+            _btnUpdate = new UpdateStatusButton
             {
-                Size = new Size(108, 32),
-                Font = Theme.CreateFont(8.1f, FontStyle.Bold),
-                CornerRadius = 9,
+                Size = new Size(140, 32),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right
             };
-            _btnUpdate.Click += (s, e) => CheckForUpdatesAsync();
+            _btnUpdate.Click += (s, e) => CheckForUpdatesAsync(true);
 
             _header.Controls.AddRange(new Control[]
             {
@@ -407,19 +419,40 @@ namespace AntigravitySwitcher
 
             _btnDataFolder = new ModernButton
             {
-                Location = new Point(456, 13),
-                Size = new Size(96, 36),
+                Location = new Point(454, 13),
+                Size = new Size(92, 36),
                 CornerRadius = 9
             };
             _btnDataFolder.Click += (s, e) => OpenDataFolder();
 
             _btnBrowseExe = new ModernButton
             {
-                Location = new Point(560, 13),
-                Size = new Size(90, 36),
+                Location = new Point(552, 13),
+                Size = new Size(86, 36),
                 CornerRadius = 9
             };
             _btnBrowseExe.Click += (s, e) => BrowseAntigravityExe();
+
+            _autoUpdateToggle = new ModernToggle
+            {
+                Checked = _config.AutoCheckUpdates,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            _autoUpdateToggle.CheckedChanged += (s, e) =>
+            {
+                if (_suppressAutoUpdateToggleEvent) return;
+                bool desired = _autoUpdateToggle.Checked;
+                MutateConfigLocked(cfg => { cfg.AutoCheckUpdates = desired; }, true);
+            };
+
+            _lblAutoUpdate = new Label
+            {
+                AutoSize = true,
+                Font = Theme.CreateFont(8.2f, FontStyle.Regular),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Cursor = Cursors.Hand
+            };
+            _lblAutoUpdate.Click += (s, e) => _autoUpdateToggle.Checked = !_autoUpdateToggle.Checked;
 
             _trayToggle = new ModernToggle
             {
@@ -436,7 +469,7 @@ namespace AntigravitySwitcher
             _lblTray = new Label
             {
                 AutoSize = true,
-                Font = Theme.CreateFont(8.4f, FontStyle.Regular),
+                Font = Theme.CreateFont(8.2f, FontStyle.Regular),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
                 Cursor = Cursors.Hand
             };
@@ -444,7 +477,8 @@ namespace AntigravitySwitcher
 
             _dock.Controls.AddRange(new Control[]
             {
-                _btnAdd, _btnSync, _btnPlugin, _btnDataFolder, _btnBrowseExe, _trayToggle, _lblTray
+                _btnAdd, _btnSync, _btnPlugin, _btnDataFolder, _btnBrowseExe,
+                _autoUpdateToggle, _lblAutoUpdate, _trayToggle, _lblTray
             });
 
             _dock.Layout += (s, e) => LayoutDock();
@@ -463,6 +497,14 @@ namespace AntigravitySwitcher
                 Visible = true
             };
             _trayIcon.DoubleClick += (s, e) => RestoreFromTray();
+            _trayIcon.BalloonTipClicked += (s, e) =>
+            {
+                if (_availableUpdate != null && _availableUpdate.IsUpdateAvailable)
+                {
+                    RestoreFromTray();
+                    OpenUpdateDialog();
+                }
+            };
 
             // Auto-detect newly signed-in Gmail names and external updates (plugin / --switch / --sync-all)
             _statusTimer = new Timer { Interval = 2500 };
@@ -498,12 +540,24 @@ namespace AntigravitySwitcher
                 ShowInTaskbar = false;
                 Shown += (s, e) => Hide();
             }
+
+            Shown += (s, e) =>
+            {
+                if (_startupUpdateChecked) return;
+                _startupUpdateChecked = true;
+                if (_config.AutoCheckUpdates)
+                {
+                    CheckForUpdatesAsync(false);
+                }
+            };
         }
 
         private void LayoutDock()
         {
             _trayToggle.Location = new Point(_dock.ClientSize.Width - 20 - _trayToggle.Width, 21);
-            _lblTray.Location = new Point(_trayToggle.Left - 8 - _lblTray.Width, 22);
+            _lblTray.Location = new Point(_trayToggle.Left - 6 - _lblTray.Width, 22);
+            _autoUpdateToggle.Location = new Point(_lblTray.Left - 14 - _autoUpdateToggle.Width, 21);
+            _lblAutoUpdate.Location = new Point(_autoUpdateToggle.Left - 6 - _lblAutoUpdate.Width, 22);
         }
 
         private void LayoutSectionBar()
@@ -623,6 +677,12 @@ namespace AntigravitySwitcher
                 _suppressTrayToggleEvent = true;
                 try { _trayToggle.Checked = _config.CloseToTray; }
                 finally { _suppressTrayToggleEvent = false; }
+            }
+            if (_autoUpdateToggle.Checked != _config.AutoCheckUpdates)
+            {
+                _suppressAutoUpdateToggleEvent = true;
+                try { _autoUpdateToggle.Checked = _config.AutoCheckUpdates; }
+                finally { _suppressAutoUpdateToggleEvent = false; }
             }
 
             if (applyUiIfAppearanceChanged && (langChanged || themeChanged))
@@ -844,6 +904,10 @@ namespace AntigravitySwitcher
                 _btnBrowseExe.BorderColor = Theme.Border;
                 _btnBrowseExe.TextColor = Theme.TextSecondary;
 
+                _lblAutoUpdate.ForeColor = Theme.TextSecondary;
+                _lblAutoUpdate.RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No;
+                _lblAutoUpdate.Text = I18n.T("چک آپدیت", "Auto Update");
+
                 _lblTray.ForeColor = Theme.TextSecondary;
                 _lblTray.RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No;
                 _lblTray.Text = I18n.T("ماندن در Tray", "Keep in Tray");
@@ -857,6 +921,7 @@ namespace AntigravitySwitcher
                 _btnPlugin.AccessibleName = _btnPlugin.Text;
                 _btnDataFolder.AccessibleName = _btnDataFolder.Text;
                 _btnBrowseExe.AccessibleName = _btnBrowseExe.Text;
+                _autoUpdateToggle.AccessibleName = I18n.T("بررسی خودکار آپدیت هنگام اجرا", "Check for updates on startup");
                 _trayToggle.AccessibleName = _lblTray.Text;
 
                 _kpiCount.BackColor = Theme.BgWindow;
@@ -900,27 +965,43 @@ namespace AntigravitySwitcher
         {
             _btnUpdate.RtlText = I18n.IsRtl;
             _btnUpdate.Enabled = !_isCheckingUpdate;
-            if (_isCheckingUpdate)
+            if (_isCheckingUpdate || _updateState == UpdateCheckState.Checking)
             {
                 _btnUpdate.Text = I18n.T("در حال بررسی…", "Checking…");
+                _btnUpdate.DotColor = Theme.AccentCyan;
                 _btnUpdate.FillColor = Theme.BgSurface;
-                _btnUpdate.HoverFillColor = Theme.BgCardHover;
                 _btnUpdate.BorderColor = Theme.BorderStrong;
                 _btnUpdate.TextColor = Theme.TextSecondary;
             }
-            else if (_availableUpdate != null && _availableUpdate.IsUpdateAvailable)
+            else if (_updateState == UpdateCheckState.UpdateAvailable && _availableUpdate != null && _availableUpdate.IsUpdateAvailable)
             {
                 _btnUpdate.Text = I18n.T("آپدیت v", "Update v") + _availableUpdate.LatestVersion;
+                _btnUpdate.DotColor = Theme.AccentRed;
+                _btnUpdate.FillColor = Theme.AccentRedBg;
+                _btnUpdate.BorderColor = Theme.AccentRed;
+                _btnUpdate.TextColor = Theme.AccentRed;
+            }
+            else if (_updateState == UpdateCheckState.UpToDate)
+            {
+                _btnUpdate.Text = I18n.T("به‌روز هستید", "Up to date");
+                _btnUpdate.DotColor = Theme.AccentGreen;
                 _btnUpdate.FillColor = Theme.AccentGreenBg;
-                _btnUpdate.HoverFillColor = Theme.BgCardHover;
                 _btnUpdate.BorderColor = Theme.AccentGreen;
                 _btnUpdate.TextColor = Theme.AccentGreen;
+            }
+            else if (_updateState == UpdateCheckState.Error)
+            {
+                _btnUpdate.Text = I18n.T("خطای بررسی", "Check failed");
+                _btnUpdate.DotColor = Theme.AccentAmber;
+                _btnUpdate.FillColor = Theme.AccentAmberBg;
+                _btnUpdate.BorderColor = Theme.AccentAmber;
+                _btnUpdate.TextColor = Theme.AccentAmber;
             }
             else
             {
                 _btnUpdate.Text = I18n.T("بررسی آپدیت", "Check Update");
+                _btnUpdate.DotColor = Theme.TextMuted;
                 _btnUpdate.FillColor = Theme.BgSurface;
-                _btnUpdate.HoverFillColor = Theme.BgCardHover;
                 _btnUpdate.BorderColor = Theme.Border;
                 _btnUpdate.TextColor = Theme.TextSecondary;
             }
@@ -928,19 +1009,34 @@ namespace AntigravitySwitcher
             _btnUpdate.Invalidate();
         }
 
-        private void CheckForUpdatesAsync()
+        private void OpenUpdateDialog()
+        {
+            if (_availableUpdate == null || !_availableUpdate.IsUpdateAvailable) return;
+            using (var dlg = new UpdateDialog(
+                _availableUpdate,
+                () => !_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing(),
+                () =>
+                {
+                    _allowExit = true;
+                    _trayIcon.Visible = false;
+                    Application.Exit();
+                }))
+            {
+                dlg.ShowDialog(Visible ? (IWin32Window)this : null);
+            }
+        }
+
+        private void CheckForUpdatesAsync(bool isManual)
         {
             if (_isCheckingUpdate) return;
-            if (_availableUpdate != null && _availableUpdate.IsUpdateAvailable)
+            if (isManual && _availableUpdate != null && _availableUpdate.IsUpdateAvailable)
             {
-                using (var dlg = new UpdateDialog(_availableUpdate))
-                {
-                    dlg.ShowDialog(this);
-                }
+                OpenUpdateDialog();
                 return;
             }
 
             _isCheckingUpdate = true;
+            _updateState = UpdateCheckState.Checking;
             UpdateCheckButtonAppearance();
             string currentVer = Program.GetAppVersion();
 
@@ -968,35 +1064,57 @@ namespace AntigravitySwitcher
                                 if (info != null && info.IsUpdateAvailable)
                                 {
                                     _availableUpdate = info;
+                                    _updateState = UpdateCheckState.UpdateAvailable;
                                     UpdateCheckButtonAppearance();
-                                    using (var dlg = new UpdateDialog(info))
+
+                                    if (!Visible && !isManual)
                                     {
-                                        dlg.ShowDialog(Visible ? (IWin32Window)this : null);
+                                        _trayIcon.ShowBalloonTip(
+                                            6000,
+                                            I18n.T("نسخهٔ جدید آماده است", "Update Available"),
+                                            I18n.T(
+                                                "نسخهٔ v" + info.LatestVersion + " منتشر شده است. برای نصب کلیک کنید.",
+                                                "Version v" + info.LatestVersion + " is available. Click to update."
+                                            ),
+                                            ToolTipIcon.Info
+                                        );
+                                    }
+                                    else
+                                    {
+                                        OpenUpdateDialog();
                                     }
                                 }
                                 else if (info != null)
                                 {
                                     _availableUpdate = null;
+                                    _updateState = UpdateCheckState.UpToDate;
                                     UpdateCheckButtonAppearance();
-                                    ModernDialog.ShowInfo(
-                                        Visible ? (IWin32Window)this : null,
-                                        I18n.T("بررسی آپدیت", "Check for Updates"),
-                                        I18n.T(
-                                            "شما از آخرین نسخهٔ منتشرشده (v" + currentVer + ") استفاده می‌کنید.",
-                                            "You are running the latest version (v" + currentVer + ")."
-                                        ),
-                                        ModernDialogKind.Success
-                                    );
+                                    if (isManual)
+                                    {
+                                        ModernDialog.ShowInfo(
+                                            Visible ? (IWin32Window)this : null,
+                                            I18n.T("بررسی آپدیت", "Check for Updates"),
+                                            I18n.T(
+                                                "برنامه به‌روز است — شما از آخرین نسخهٔ منتشرشده (v" + currentVer + ") استفاده می‌کنید.",
+                                                "You're up to date — running the latest version (v" + currentVer + ")."
+                                            ),
+                                            ModernDialogKind.Success
+                                        );
+                                    }
                                 }
                                 else
                                 {
+                                    _updateState = UpdateCheckState.Error;
                                     UpdateCheckButtonAppearance();
-                                    ModernDialog.ShowInfo(
-                                        Visible ? (IWin32Window)this : null,
-                                        I18n.T("بررسی آپدیت", "Check for Updates"),
-                                        err ?? I18n.T("بررسی آپدیت ناموفق بود.", "Failed to check for updates."),
-                                        ModernDialogKind.Warning
-                                    );
+                                    if (isManual)
+                                    {
+                                        ModernDialog.ShowInfo(
+                                            Visible ? (IWin32Window)this : null,
+                                            I18n.T("بررسی آپدیت", "Check for Updates"),
+                                            err ?? I18n.T("بررسی آپدیت ناموفق بود.", "Failed to check for updates."),
+                                            ModernDialogKind.Warning
+                                        );
+                                    }
                                 }
                             }));
                         }
@@ -1253,7 +1371,7 @@ namespace AntigravitySwitcher
 
             _trayMenu.Items.Add(new ToolStripSeparator());
             var updateItem = new ToolStripMenuItem(I18n.T("بررسی آپدیت…", "Check for Updates…"));
-            updateItem.Click += (s, e) => CheckForUpdatesAsync();
+            updateItem.Click += (s, e) => CheckForUpdatesAsync(true);
             _trayMenu.Items.Add(updateItem);
             var exitItem = new ToolStripMenuItem(I18n.T("خروج کامل", "Exit"));
             exitItem.ForeColor = Theme.AccentRed;

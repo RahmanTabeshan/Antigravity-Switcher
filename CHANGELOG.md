@@ -3,6 +3,17 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.19.0] - 2026-12-21
+
+### Added
+- **بررسی خودکار آپدیت هنگام اجرا با چراغ وضعیت در هدر:**
+  - هنگام شروع GUI (با کلید اختیاری **چک آپدیت / Auto Update** با پیش‌فرض روشن در نوار پایین)، آخرین نسخه از GitHub Releases بررسی می‌شود (در حالت `--tray` با Balloon Tip اعلان می‌شود).
+  - نمایش چراغ وضعیت کوتاه در هدر: **چراغ سبز** (`به‌روز هستید` / `Up to date`)، **چراغ قرمز** (`آپدیت vX.Y.Z` / `Update vX.Y.Z`)، **چراغ زرد** (`خطای بررسی` / `Check failed`).
+- **دانلود درون‌برنامه‌ای + تأیید SHA-256 + نصب/جایگزینی امن (گزینه ۱):**
+  - تشخیص خودکار حالت نصب (**Setup** با `unins000.exe` یا **Portable**)، دانلود فایل متناسب + `SHA256SUMS.txt` در `%TEMP%` با نوار پیشرفت و دکمهٔ لغو، اعتبارسنجی اجباری SHA-256 و هاست‌های مجاز (`github.com` / `*.githubusercontent.com`)، حذف فایل در صورت عدم تطابق هش، جلوگیری از آپدیت هنگام اجرای Switch/Sync، و بازراه‌اندازی خودکار پس از نصب.
+  - افزودن `skipifnotsilent` در `installer/AntigravitySwitcher.iss` تا آپگرید `/SILENT` برنامه را دوباره اجرا کند.
+  - افزودن ۲ تست واحد جدید (`UpdateChecker.Sha256HostAndScript` و `SwitcherConfig.AutoCheckUpdatesBackCompat`) — مجموعاً **۳۷ تست C# PASS**.
+
 ## [1.18.1] - 2026-12-21
 
 ### Changed
