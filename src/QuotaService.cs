@@ -165,20 +165,32 @@ namespace AntigravitySwitcher
             ProfileItem target,
             out string errorMessage)
         {
+            string activeId = config != null ? config.ActiveProfileId : "";
+            string targetId = target != null ? target.Id : "";
+            return FetchQuotaForProfile(store, activeId, targetId, out errorMessage);
+        }
+
+        public static QuotaSnapshot FetchQuotaForProfile(
+            ProfileStore store,
+            string activeProfileId,
+            string targetId,
+            out string errorMessage)
+        {
             errorMessage = null;
-            if (target == null)
+            if (string.IsNullOrWhiteSpace(targetId))
             {
                 errorMessage = I18n.T("پروفایل انتخاب‌شده نامعتبر است.", "Invalid profile.");
                 return null;
             }
 
-            bool isActive = string.Equals(target.Id, config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
+            bool isActive = string.Equals(targetId, activeProfileId, StringComparison.OrdinalIgnoreCase);
             if (isActive)
             {
                 return FetchActiveQuotaAndModels(out errorMessage);
             }
 
-            string targetVaultDir = Path.Combine(store.ProfilesDir, ProfileStore.SanitizeProfileId(target.Id));
+            string safeTargetId = ProfileStore.SanitizeProfileId(targetId);
+            string targetVaultDir = Path.Combine(store.ProfilesDir, safeTargetId);
             if (!CredentialVault.HasSavedVault(targetVaultDir))
             {
                 errorMessage = I18n.T(
@@ -216,7 +228,7 @@ namespace AntigravitySwitcher
 
                     CredentialVault.ApplyLiveCredentials(targetCreds);
                     swapped = true;
-                    Program.LogStep("QuotaSwap START target=" + target.Id);
+                    Program.LogStep("QuotaSwap START target=" + safeTargetId);
 
                     return FetchActiveQuotaAndModels(out errorMessage);
                 }
@@ -232,11 +244,11 @@ namespace AntigravitySwitcher
                         try
                         {
                             CredentialVault.ApplyLiveCredentials(liveSnapshot);
-                            Program.LogStep("QuotaSwap RESTORED target=" + target.Id);
+                            Program.LogStep("QuotaSwap RESTORED target=" + safeTargetId);
                         }
                         catch
                         {
-                            Program.LogStep("QuotaSwap RESTORE FAILED target=" + target.Id);
+                            Program.LogStep("QuotaSwap RESTORE FAILED target=" + safeTargetId);
                         }
                     }
                     CredentialVault.ClearEntriesInMemory(liveSnapshot);

@@ -67,6 +67,32 @@ namespace AntigravitySwitcher
             return Path.Combine(_profilesDir, safeId);
         }
 
+        public DateTime GetConfigWriteTimeUtc()
+        {
+            try
+            {
+                return File.Exists(_configPath) ? File.GetLastWriteTimeUtc(_configPath) : DateTime.MinValue;
+            }
+            catch
+            {
+                return DateTime.MinValue;
+            }
+        }
+
+        /// <summary>
+        /// Best-effort read of the current profiles.json on disk without modifying files on failure.
+        /// Used by the GUI to stay synchronized with external updates (plugin / --switch / --sync-all).
+        /// </summary>
+        public SwitcherConfig TryReloadExisting()
+        {
+            lock (_syncRoot)
+            {
+                if (!File.Exists(_configPath)) return null;
+                SwitcherConfig cfg = TryLoadFile(_configPath);
+                return cfg != null ? Normalize(cfg) : null;
+            }
+        }
+
         public SwitcherConfig Load(out string warningMessage)
         {
             warningMessage = null;

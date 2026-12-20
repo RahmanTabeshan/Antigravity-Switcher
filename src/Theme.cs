@@ -181,11 +181,6 @@ namespace AntigravitySwitcher
             }
         }
 
-        public static string GetModeLabel(string mode)
-        {
-            return I18n.T("تم: ", "Theme: ") + I18n.ThemeModeLabel(mode);
-        }
-
         private static bool _fontsInitialized;
         private static string _uiFontFamily = "Segoe UI";
         private static readonly PrivateFontCollection _pfc = new PrivateFontCollection();
@@ -760,11 +755,26 @@ namespace AntigravitySwitcher
         public ModernSelectBox()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor |
+                     ControlStyles.Selectable, true);
             BackColor = Color.Transparent;
             Cursor = Cursors.Hand;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.ComboBox;
             Font = Theme.CreateFont(8.4f, FontStyle.Bold);
             Size = new Size(106, 32);
+        }
+
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter || e.KeyCode == Keys.Down)
+            {
+                e.Handled = true;
+                OnClick(EventArgs.Empty);
+            }
+            base.OnKeyDown(e);
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -788,13 +798,13 @@ namespace AntigravitySwitcher
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
             Color bg = _hover ? Theme.BgCardHover : Theme.BgSurface;
-            Color border = _hover ? Theme.BorderStrong : Theme.Border;
+            Color border = Focused ? Theme.AccentBlue : (_hover ? Theme.BorderStrong : Theme.Border);
 
             var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
             using (GraphicsPath path = Theme.CreateRoundRect(rect, 9))
             {
                 using (var b = new SolidBrush(bg)) g.FillPath(b, path);
-                using (var p = new Pen(border, 1f)) g.DrawPath(p, path);
+                using (var p = new Pen(border, Focused ? 1.5f : 1f)) g.DrawPath(p, path);
             }
 
             // Trailing chevron on the right side
@@ -872,11 +882,25 @@ namespace AntigravitySwitcher
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                     ControlStyles.SupportsTransparentBackColor, true);
+                     ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
             BackColor = Color.Transparent;
             Cursor = Cursors.Hand;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.PushButton;
             Font = Theme.CreateFont(9f, FontStyle.Bold);
             Size = new Size(120, 34);
+        }
+
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                PerformClick();
+            }
+            base.OnKeyDown(e);
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -930,9 +954,10 @@ namespace AntigravitySwitcher
                 {
                     g.FillPath(brush, path);
                 }
-                if (border.A > 0)
+                if (border.A > 0 || (Enabled && (Focused || _isDefault)))
                 {
-                    using (var pen = new Pen(border, 1f))
+                    Color drawBorder = (Enabled && Focused) ? Theme.AccentCyan : border;
+                    using (var pen = new Pen(drawBorder, (Enabled && (Focused || _isDefault)) ? 1.6f : 1f))
                     {
                         g.DrawPath(pen, path);
                     }
@@ -967,10 +992,25 @@ namespace AntigravitySwitcher
         public ModernToggle()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor |
+                     ControlStyles.Selectable, true);
             BackColor = Color.Transparent;
             Cursor = Cursors.Hand;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.CheckButton;
             Size = new Size(38, 20);
+        }
+
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                Checked = !Checked;
+            }
+            base.OnKeyDown(e);
         }
 
         protected override void OnClick(EventArgs e)
@@ -987,9 +1027,18 @@ namespace AntigravitySwitcher
             var trackRect = new RectangleF(1, 1, Width - 2, Height - 2);
             Color trackColor = _checked ? Theme.AccentBlue : Theme.BgTrack;
             using (GraphicsPath path = Theme.CreateRoundRect(trackRect, trackRect.Height / 2f))
-            using (var brush = new SolidBrush(trackColor))
             {
-                g.FillPath(brush, path);
+                using (var brush = new SolidBrush(trackColor))
+                {
+                    g.FillPath(brush, path);
+                }
+                if (Focused)
+                {
+                    using (var focusPen = new Pen(Theme.AccentCyan, 1.4f))
+                    {
+                        g.DrawPath(focusPen, path);
+                    }
+                }
             }
 
             float knobSize = Height - 6;

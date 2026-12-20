@@ -7,7 +7,7 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 
 const APP_URI = 'ui://account-switcher/launcher.html';
-const SERVER_INFO = { name: 'account-switcher', version: '1.13.0' };
+const SERVER_INFO = { name: 'account-switcher', version: '1.14.0' };
 const PROTOCOL_VERSION = '2025-03-26';
 const MAX_LOG_BYTES = 256 * 1024;
 
@@ -22,10 +22,19 @@ function readLauncherConfig() {
 
 function getSwitcherExe() {
   const cfg = readLauncherConfig();
-  if (cfg.switcherExePath && fs.existsSync(cfg.switcherExePath)) {
+  if (
+    cfg.switcherExePath &&
+    typeof cfg.switcherExePath === 'string' &&
+    path.basename(cfg.switcherExePath).toLowerCase() === 'antigravity switcher.exe' &&
+    fs.existsSync(cfg.switcherExePath)
+  ) {
     return cfg.switcherExePath;
   }
   return '';
+}
+
+function isValidProfileId(id) {
+  return typeof id === 'string' && /^[a-z0-9_-]{1,64}$/i.test(id);
 }
 
 function getProfilesJsonPath() {
@@ -118,7 +127,7 @@ function logSwitchEvent(msg) {
 function spawnOutsideJob(args) {
   const exe = getSwitcherExe();
   if (!exe) {
-    throw new Error('Antigravity Switcher.exe path is not configured. Re-add the shortcut from the desktop app.');
+    return Promise.reject(new Error('Antigravity Switcher.exe path is not configured. Re-add the shortcut from the desktop app.'));
   }
   const cwd = path.dirname(exe);
   const quotedArgs = args.map((a) => `"${String(a).replace(/"/g, '')}"`).join(' ');
@@ -127,7 +136,7 @@ function spawnOutsideJob(args) {
   // Primary: launch via WMI Win32_Process.Create using -EncodedCommand (zero quote-escaping issues)
   // so the process runs completely OUTSIDE Antigravity/language_server's Windows Job Object.
   if (process.platform === 'win32') {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const psEsc = (s) => String(s).replace(/'/g, "''");
       const psScript = `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${psEsc(cmdLine)}'; CurrentDirectory = '${psEsc(cwd)}' }; if ($r.ReturnValue -ne 0) { exit $r.ReturnValue }`;
       const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
@@ -141,12 +150,19 @@ function spawnOutsideJob(args) {
         logSwitchEvent(`WMI fallback (${reason})`);
         try {
           const child = spawn(exe, args, { cwd, detached: true, stdio: 'ignore', windowsHide: false });
+          child.once('error', (spawnErr) => {
+            logSwitchEvent(`Fallback spawn FAILED (${reason})`);
+            reject(new Error('Failed to launch Antigravity Switcher.exe: ' + String(spawnErr && spawnErr.message || spawnErr)));
+          });
           child.unref();
-        } catch {}
-        resolve();
+          resolve();
+        } catch (err) {
+          logSwitchEvent(`Fallback spawn THREW (${reason})`);
+          reject(new Error('Failed to launch Antigravity Switcher.exe: ' + String(err && err.message || err)));
+        }
       };
-      ps.on('error', (err) => fallback(String(err && err.message || err)));
-      ps.on('exit', (code) => {
+      ps.once('error', (err) => fallback(String(err && err.message || err)));
+      ps.once('exit', (code) => {
         if (code === 0) {
           logSwitchEvent(`WMI OK args=[${args.join(',')}]`);
           resolve();
@@ -157,9 +173,16 @@ function spawnOutsideJob(args) {
     });
   }
 
-  const child = spawn(exe, args, { cwd, detached: true, stdio: 'ignore', windowsHide: false });
-  child.unref();
-  return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    try {
+      const child = spawn(exe, args, { cwd, detached: true, stdio: 'ignore', windowsHide: false });
+      child.once('error', reject);
+      child.unref();
+      resolve();
+    } catch (err) {
+      reject(err);
+    }
+  });
 }
 
 function runSyncAll() {
@@ -717,7 +740,9 @@ async function handleRequest(req) {
 
       if (name === 'switch_account' || name === 'app_switch_account') {
         const targetId = String(args.id || '').trim();
-        if (!targetId) throw new Error('Missing account id.');
+        if (!isValidProfileId(targetId)) {
+          throw new Error('Invalid profile id.');
+        }
         await spawnOutsideJob(['--switch', targetId]);
         send({
           jsonrpc: '2.0',

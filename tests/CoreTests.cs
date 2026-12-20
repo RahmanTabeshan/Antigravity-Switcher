@@ -26,7 +26,11 @@ namespace AntigravitySwitcherTests
                 Run("ProfileStore.AddAndRemoveConstraints", delegate { TestProfileStoreAddAndRemove(tempRoot); });
                 Run("ProfileStore.SanitizeAndGenerateId", TestProfileIdHelpers);
                 Run("ProfileStore.RefreshAccountEmails", delegate { TestRefreshAccountEmails(tempRoot); });
+                Run("ProfileStore.TryReloadExisting", delegate { TestTryReloadExisting(tempRoot); });
                 Run("ProfileStore.PrettyPrintJson", TestPrettyPrintJson);
+
+                Run("ProcessGuard.DirectoryBoundaryAndLock", delegate { TestProcessGuard(tempRoot); });
+                Run("Launcher.FindPreferredExe", delegate { TestLauncher(tempRoot); });
 
                 Run("CredentialVault.DpapiRoundTripAndZeroing", delegate { TestVaultRoundTrip(tempRoot); });
                 Run("CredentialVault.BackupRecoveryAndCorruption", delegate { TestVaultBackupRecovery(tempRoot); });
@@ -34,10 +38,11 @@ namespace AntigravitySwitcherTests
 
                 Run("QuotaService.StripEffortAndDeduplicate", TestQuotaModels);
                 Run("QuotaService.FormatShortAndDetailed", TestQuotaFormatting);
+                Run("QuotaService.SnapshotInactiveWithoutVault", delegate { TestQuotaSnapshotInactive(tempRoot); });
 
                 Run("I18n.NormalizeAndLabels", TestI18n);
                 Run("Theme.ModesMaskAndDates", TestThemeHelpers);
-                Run("PluginInstaller.PathShape", TestPluginInstallerPath);
+                Run("PluginInstaller.PathShapeAndTempLifecycle", delegate { TestPluginInstallerPathAndLifecycle(tempRoot); });
             }
             finally
             {
@@ -239,6 +244,69 @@ namespace AntigravitySwitcherTests
             AssertEqual("", pBad.AccountEmail ?? "", "Username containing newline must be ignored");
         }
 
+        private static void TestTryReloadExisting(string root)
+        {
+            string dir = NewSubDir(root, "ps-reload");
+            var store = new ProfileStore(dir);
+            Assert(store.TryReloadExisting() == null, "Missing config should return null");
+
+            string warn;
+            SwitcherConfig cfg = store.Load(out warn);
+            cfg.Language = "fa";
+            store.SaveAtomic(cfg);
+
+            SwitcherConfig reloaded = store.TryReloadExisting();
+            Assert(reloaded != null && reloaded.Language == "fa", "TryReloadExisting should return latest saved config");
+
+            File.WriteAllText(store.ConfigPath, "{broken", Encoding.UTF8);
+            Assert(store.TryReloadExisting() == null, "Corrupt config should return null without throwing");
+            Assert(Directory.GetFiles(dir, "profiles.json.corrupt.*").Length == 0, "TryReloadExisting must not modify disk");
+        }
+
+        private static void TestProcessGuard(string root)
+        {
+            string agyDir = NewSubDir(root, "Antigravity");
+            string siblingDir = NewSubDir(root, "Antigravity-Backup");
+            Assert(ProcessGuard.IsInsideDirectory(Path.Combine(agyDir, "language_server.exe"), agyDir), "Exact child must match");
+            Assert(!ProcessGuard.IsInsideDirectory(Path.Combine(siblingDir, "language_server.exe"), agyDir), "Sibling prefix must NOT match");
+
+            string lockPath = Path.Combine(root, "test.agylock");
+            using (FileLockHandle h1 = ProcessGuard.AcquireLock(lockPath, 500))
+            {
+                Assert(h1 != null, "First lock acquisition must succeed");
+                using (FileLockHandle h2 = ProcessGuard.AcquireLock(lockPath, 250))
+                {
+                    Assert(h2 == null, "Second overlapping lock must time out and return null");
+                }
+            }
+            using (FileLockHandle h3 = ProcessGuard.AcquireLock(lockPath, 500))
+            {
+                Assert(h3 != null, "Re-acquiring released lock must succeed");
+            }
+        }
+
+        private static void TestLauncher(string root)
+        {
+            string fakeExe = Path.Combine(NewSubDir(root, "launcher-bin"), "Antigravity.exe");
+            File.WriteAllText(fakeExe, "stub", Encoding.UTF8);
+            string found = Launcher.FindAntigravityExe(fakeExe);
+            AssertEqual(Path.GetFullPath(fakeExe), found, "FindAntigravityExe should prefer valid configured path");
+        }
+
+        private static void TestQuotaSnapshotInactive(string root)
+        {
+            string dir = NewSubDir(root, "quota-snap");
+            var store = new ProfileStore(dir);
+            string warn;
+            SwitcherConfig cfg = store.Load(out warn);
+            ProfileItem inactive = store.AddBlankProfile(cfg);
+
+            string err;
+            QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(store, "default", inactive.Id, out err);
+            Assert(snap == null, "Unsaved inactive account should return null snapshot");
+            Assert(!string.IsNullOrEmpty(err), "Unsaved inactive account should explain missing session");
+        }
+
         private static void TestPrettyPrintJson()
         {
             string compact = "{\"emptyObj\":{},\"emptyArr\":[],\"text\":\"a:b,c{d}\"}";
@@ -427,11 +495,6 @@ namespace AntigravitySwitcherTests
             Theme.ApplyMode("dark");
             Assert(Theme.IsDark, "Dark mode must set IsDark=true");
 
-            I18n.SetLanguage("en");
-            AssertEqual("Theme: Dark", Theme.GetModeLabel("dark"), "GetModeLabel EN");
-            I18n.SetLanguage("fa");
-            AssertEqual("تم: روشن", Theme.GetModeLabel("light"), "GetModeLabel FA");
-
             AssertEqual("ab••••@gmail.com", Theme.MaskEmail("abcdef@gmail.com"), "Mask normal email");
             AssertEqual("a••••@gmail.com", Theme.MaskEmail("ab@gmail.com"), "Mask short email");
             AssertEqual("De••••", Theme.MaskEmail("DemoName"), "Mask non-email");
@@ -449,11 +512,35 @@ namespace AntigravitySwitcherTests
             }
         }
 
-        private static void TestPluginInstallerPath()
+        private static void TestPluginInstallerPathAndLifecycle(string root)
         {
             string dir = PluginInstaller.GetPluginDir();
             string expectedSuffix = Path.Combine(".gemini", "config", "plugins", "account-switcher");
             Assert(dir.EndsWith(expectedSuffix, StringComparison.OrdinalIgnoreCase), "Unexpected plugin dir: " + dir);
+
+            string fakeHome = NewSubDir(root, "fake-home");
+            string pluginsRoot = Path.Combine(fakeHome, ".gemini", "config", "plugins");
+            string targetDir = PluginInstaller.GetPluginDirForHome(fakeHome);
+            string fakeExeDir = NewSubDir(root, "app with spaces");
+            string fakeExe = Path.Combine(fakeExeDir, "Antigravity Switcher.exe");
+            File.WriteAllText(fakeExe, "stub", Encoding.UTF8);
+
+            PluginInstaller.InstallTo(fakeExe, targetDir);
+            Assert(File.Exists(Path.Combine(targetDir, "plugin.json")), "plugin.json must be installed");
+            Assert(File.Exists(Path.Combine(targetDir, "mcp_server.js")), "mcp_server.js must be installed");
+            Assert(File.Exists(Path.Combine(targetDir, "mcp_config.json")), "mcp_config.json must be generated");
+            Assert(File.Exists(Path.Combine(targetDir, "launcher-config.json")), "launcher-config.json must be generated");
+
+            // Refuse deleting a path outside expected plugins root
+            string decoyDir = NewSubDir(root, "decoy-keep");
+            bool threwWrong = false;
+            try { PluginInstaller.UninstallFrom(decoyDir, pluginsRoot); }
+            catch (InvalidOperationException) { threwWrong = true; }
+            Assert(threwWrong && Directory.Exists(decoyDir), "UninstallFrom must refuse unexpected directory");
+
+            // Allow deleting exact expected account-switcher dir
+            PluginInstaller.UninstallFrom(targetDir, pluginsRoot);
+            Assert(!Directory.Exists(targetDir), "UninstallFrom must remove exact plugin directory");
         }
     }
 }

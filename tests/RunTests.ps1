@@ -18,6 +18,13 @@ try {
     }
 
     $testExe = Join-Path $tempDir 'CoreTests.exe'
+    $pluginDir = Join-Path $root 'plugin'
+    $pluginResources = @(
+        "/resource:$(Join-Path $pluginDir 'plugin.json'),plugin.plugin.json",
+        "/resource:$(Join-Path $pluginDir 'assets\logo.svg'),plugin.logo.svg",
+        "/resource:$(Join-Path $pluginDir 'mcp_server.js'),plugin.mcp_server.js",
+        "/resource:$(Join-Path $pluginDir 'skills\account-switcher\SKILL.md'),plugin.SKILL.md"
+    )
     $sources = (Get-ChildItem -LiteralPath $srcDir -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName }) + @($testFile)
     $cscArgs = @(
         '/nologo',
@@ -32,7 +39,7 @@ try {
         '/reference:System.Windows.Forms.dll',
         '/reference:System.Web.Extensions.dll',
         '/reference:System.Security.dll'
-    ) + $sources
+    ) + $pluginResources + $sources
 
     Write-Host "=== 1. Compiling C# core tests ==="
     & $csc @cscArgs
@@ -46,9 +53,14 @@ try {
         throw "C# core tests failed (exit $LASTEXITCODE)."
     }
 
-    # 3. Verify version consistency across VERSION, AssemblyInfo, plugin.json, mcp_server.js, and .iss
+    # 3. Verify version consistency and UTF-8 without BOM on VERSION
     Write-Host "=== 3. Checking version consistency ==="
-    $expectedVersion = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw -Encoding UTF8).Trim()
+    $versionPath = Join-Path $root 'VERSION'
+    $versionBytes = [System.IO.File]::ReadAllBytes($versionPath)
+    if ($versionBytes.Length -ge 3 -and $versionBytes[0] -eq 0xEF -and $versionBytes[1] -eq 0xBB -and $versionBytes[2] -eq 0xBF) {
+        throw "VERSION file must not contain a UTF-8 BOM."
+    }
+    $expectedVersion = (Get-Content -LiteralPath $versionPath -Raw -Encoding UTF8).Trim()
     $pluginJson = Get-Content -LiteralPath (Join-Path $root 'plugin\plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($pluginJson.version -ne $expectedVersion) {
         throw "plugin/plugin.json version mismatch: '$($pluginJson.version)' != '$expectedVersion'"
@@ -166,6 +178,35 @@ function call(id, method, params) {
 
   const setEn = await call(7, 'tools/call', { name: 'app_set_language', arguments: { language: 'en' } });
   assert.strictEqual(setEn.result.structuredContent.language, 'en');
+
+  const badId1 = await call(8, 'tools/call', { name: 'switch_account', arguments: { id: '../escape' } });
+  assert.strictEqual(badId1.result.isError, true, 'Invalid profile id must fail');
+
+  const badId2 = await call(9, 'tools/call', { name: 'app_switch_account', arguments: { id: '--install-plugin' } });
+  assert.strictEqual(badId2.result.isError, true, 'Flag-like profile id must fail');
+
+  const syncMissing = await call(10, 'tools/call', { name: 'app_sync_all', arguments: {} });
+  assert.strictEqual(syncMissing.result.isError, true, 'app_sync_all without configured exe must report isError');
+
+  // Verify switch.log rotation at 256 KB
+  const fs = require('fs');
+  const path = require('path');
+  const logDir = path.join(process.argv[3], 'AntigravitySwitcher');
+  fs.writeFileSync(path.join(logDir, 'switch.log'), 'x'.repeat(262144), 'utf8');
+  const vm = require('vm');
+  const src = fs.readFileSync(serverPath, 'utf8');
+  const maxMatch = src.match(/const MAX_LOG_BYTES = \d+ \* \d+;/);
+  const fnMatch = src.match(/function logSwitchEvent\([\s\S]*?\n\}/);
+  assert(maxMatch && fnMatch, 'MAX_LOG_BYTES and logSwitchEvent must exist');
+  const ctx = {
+    fs, path, os: require('os'),
+    process: { env: { LOCALAPPDATA: process.argv[3] } },
+    Date,
+  };
+  vm.runInNewContext(maxMatch[0] + '\n' + fnMatch[0] + '\nlogSwitchEvent("rotate-test");', ctx);
+  assert(fs.existsSync(path.join(logDir, 'switch.log.old')), 'switch.log.old must be created after 256 KB rotation');
+  const rotatedSize = fs.statSync(path.join(logDir, 'switch.log')).size;
+  assert(rotatedSize < 1024, 'New switch.log should contain only the rotated entry');
 
   child.kill();
   console.log('[PASS] MCP plugin JSON-RPC smoke test');

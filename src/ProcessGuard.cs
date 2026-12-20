@@ -116,8 +116,17 @@ namespace AntigravitySwitcher
                     string name = p.ProcessName ?? "";
                     if (string.Equals(name, "Antigravity", StringComparison.OrdinalIgnoreCase))
                     {
-                        status.AntigravityPids.Add(p.Id);
-                        status.AntigravityCount++;
+                        string path = TryGetProcessPath(p);
+                        bool matchesInstall = true;
+                        if (!string.IsNullOrEmpty(expectedInstallDir) && !string.IsNullOrEmpty(path))
+                        {
+                            matchesInstall = IsInsideDirectory(path, expectedInstallDir);
+                        }
+                        if (matchesInstall)
+                        {
+                            status.AntigravityPids.Add(p.Id);
+                            status.AntigravityCount++;
+                        }
                     }
                     else if (string.Equals(name, "language_server", StringComparison.OrdinalIgnoreCase))
                     {
@@ -126,7 +135,7 @@ namespace AntigravitySwitcher
                         if (!string.IsNullOrEmpty(path))
                         {
                             if (!string.IsNullOrEmpty(expectedInstallDir) &&
-                                path.IndexOf(expectedInstallDir, StringComparison.OrdinalIgnoreCase) >= 0)
+                                IsInsideDirectory(path, expectedInstallDir))
                             {
                                 belongsToAntigravity = true;
                             }
@@ -237,6 +246,21 @@ namespace AntigravitySwitcher
             }
             catch
             {
+            }
+        }
+
+        public static bool IsInsideDirectory(string filePath, string dirPath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || string.IsNullOrWhiteSpace(dirPath)) return false;
+            try
+            {
+                string fullFile = Path.GetFullPath(filePath);
+                string fullDir = Path.GetFullPath(dirPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                return fullFile.StartsWith(fullDir, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
             }
         }
 

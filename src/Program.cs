@@ -16,12 +16,20 @@ namespace AntigravitySwitcher
         }
 
         public const string ShowWindowEventName = "Local\\AntigravitySwitcher.ShowWindow";
+        private const string LogMutexName = "Local\\AntigravitySwitcher.LogLock";
         private const long MaxLogBytes = 256 * 1024;
 
         public static void LogStep(string step)
         {
+            Mutex logMutex = null;
+            bool acquired = false;
             try
             {
+                logMutex = new Mutex(false, LogMutexName);
+                try { acquired = logMutex.WaitOne(500); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired) return;
+
                 string dir = ProfileStore.GetDefaultRootDir();
                 Directory.CreateDirectory(dir);
                 string logPath = Path.Combine(dir, "switch.log");
@@ -36,6 +44,17 @@ namespace AntigravitySwitcher
             }
             catch
             {
+            }
+            finally
+            {
+                if (acquired && logMutex != null)
+                {
+                    try { logMutex.ReleaseMutex(); } catch { }
+                }
+                if (logMutex != null)
+                {
+                    try { logMutex.Dispose(); } catch { }
+                }
             }
         }
 
@@ -233,9 +252,22 @@ namespace AntigravitySwitcher
             }
         }
 
-        public static bool PerformSwitch(ProfileStore store, SwitcherConfig config, string profileId, bool silentPrompts, out string errorMessage, IWin32Window owner = null)
+        public static bool PerformSwitch(
+            ProfileStore store,
+            SwitcherConfig config,
+            string profileId,
+            bool silentPrompts,
+            out string errorMessage,
+            IWin32Window owner = null,
+            Func<string, string, ModernDialogKind, string, string, bool, bool> confirmPrompt = null)
         {
             errorMessage = null;
+            Func<string, string, ModernDialogKind, string, string, bool, bool> askConfirm = confirmPrompt ??
+                delegate(string title, string message, ModernDialogKind kind, string okText, string cancelText, bool danger)
+                {
+                    return ModernDialog.ShowConfirm(owner, title, message, kind, okText, cancelText, danger);
+                };
+
             LogStep("PerformSwitch START target=" + profileId + " silent=" + silentPrompts + " active=" + config.ActiveProfileId);
             ProfileItem target = store.FindById(config, profileId);
             if (target == null)
@@ -256,155 +288,174 @@ namespace AntigravitySwitcher
                 return false;
             }
 
-            // Acquire cross-process lock before touching state or launching another profile
-            using (FileLockHandle lockHandle = ProcessGuard.AcquireLock(store.LockPath, 5000))
+            // Prompt user OUTSIDE switcher.agylock so leaving the dialog open never stalls other operations
+            RunningStatus preCheck = ProcessGuard.CheckRunning(exe);
+            if (preCheck.IsRunning && !silentPrompts)
             {
-                if (lockHandle == null)
+                string displayLabel = config.PrivacyMode && !string.IsNullOrWhiteSpace(target.AccountEmail)
+                    ? Theme.MaskEmail(target.AccountEmail)
+                    : target.DisplayName;
+
+                bool confirmed = askConfirm(
+                    I18n.T("بستن امن Antigravity", "Safe Restart Required"),
+                    I18n.T(
+                        "برای جلوگیری از تداخل در سابقهٔ چت‌های مشترک، ابتدا باید \u200EAntigravity\u200E به‌صورت کامل بسته شود.\n\nآیا الان به‌صورت امن بسته شود و با اکانت زیر اجرا شود؟\n\u200E" + displayLabel,
+                        "To avoid conflicts with shared chat history (.gemini), Antigravity must close completely first.\n\nClose it safely now and launch \"" + displayLabel + "\"?"
+                    ),
+                    ModernDialogKind.Question,
+                    I18n.T("بستن و سوییچ", "Close & Switch"),
+                    I18n.T("انصراف", "Cancel"),
+                    false
+                );
+                if (!confirmed)
                 {
-                    LogStep("FAIL lock timeout");
-                    errorMessage = I18n.T(
-                        "یک عملیات جابه‌جایی دیگر در حال انجام است. چند ثانیه بعد دوباره تلاش کنید.",
-                        "Another switch operation is currently in progress. Please try again in a few seconds."
-                    );
+                    LogStep("User cancelled switch dialog");
                     return false;
                 }
-                LogStep("Lock acquired");
+            }
 
-                RunningStatus running = ProcessGuard.CheckRunning(exe);
-                LogStep("RunningStatus isRunning=" + running.IsRunning + " agy=" + running.AntigravityCount + " ls=" + running.LanguageServerCount);
-                if (running.IsRunning)
+            bool allowForceKill = false;
+            while (true)
+            {
+                string pendingForceCloseErr = null;
+
+                // Acquire cross-process lock only during actual close/swap/launch operations
+                using (FileLockHandle lockHandle = ProcessGuard.AcquireLock(store.LockPath, 5000))
                 {
-                    if (!silentPrompts)
+                    if (lockHandle == null)
                     {
-                        string displayLabel = config.PrivacyMode && !string.IsNullOrWhiteSpace(target.AccountEmail)
-                            ? Theme.MaskEmail(target.AccountEmail)
-                            : target.DisplayName;
-
-                        bool confirmed = ModernDialog.ShowConfirm(
-                            owner,
-                            I18n.T("بستن امن Antigravity", "Safe Restart Required"),
-                            I18n.T(
-                                "برای جلوگیری از تداخل در سابقهٔ چت‌های مشترک، ابتدا باید \u200EAntigravity\u200E به‌صورت کامل بسته شود.\n\nآیا الان به‌صورت امن بسته شود و با اکانت زیر اجرا شود؟\n\u200E" + displayLabel,
-                                "To avoid conflicts with shared chat history (.gemini), Antigravity must close completely first.\n\nClose it safely now and launch \"" + displayLabel + "\"?"
-                            ),
-                            ModernDialogKind.Question,
-                            I18n.T("بستن و سوییچ", "Close & Switch"),
-                            I18n.T("انصراف", "Cancel"),
-                            false
+                        LogStep("FAIL lock timeout");
+                        errorMessage = I18n.T(
+                            "یک عملیات جابه‌جایی دیگر در حال انجام است. چند ثانیه بعد دوباره تلاش کنید.",
+                            "Another switch operation is currently in progress. Please try again in a few seconds."
                         );
-                        if (!confirmed)
+                        return false;
+                    }
+                    LogStep("Lock acquired");
+
+                    // Reload latest config under the lock so concurrent plugin/CLI edits are never overwritten
+                    SwitcherConfig latest = store.TryReloadExisting();
+                    if (latest != null)
+                    {
+                        config = latest;
+                        target = store.FindById(config, profileId);
+                        if (target == null)
                         {
-                            LogStep("User cancelled switch dialog");
+                            errorMessage = I18n.T("پروفایل انتخاب‌شده پیدا نشد: ", "Selected profile not found: ") + profileId;
                             return false;
                         }
                     }
 
-                    string closeErr;
-                    LogStep("Closing gracefully...");
-                    bool closed = ProcessGuard.CloseAntigravityGracefully(exe, 8000, false, out closeErr);
-                    LogStep("Close graceful result=" + closed + (string.IsNullOrEmpty(closeErr) ? "" : (" err=" + closeErr)));
-                    if (!closed)
+                    RunningStatus running = ProcessGuard.CheckRunning(exe);
+                    LogStep("RunningStatus isRunning=" + running.IsRunning + " agy=" + running.AntigravityCount + " ls=" + running.LanguageServerCount);
+                    if (running.IsRunning)
                     {
-                        if (!silentPrompts)
-                        {
-                            bool forceConfirmed = ModernDialog.ShowConfirm(
-                                owner,
-                                I18n.T("بستن اجباری", "Force Close"),
-                                closeErr + I18n.T(
-                                    "\n\nآیا مایلید پردازه‌های باقی‌ماندهٔ Antigravity به‌صورت اجباری بسته شوند؟ (تغییرات ذخیره‌نشده ممکن است از دست بروند)",
-                                    "\n\nForce close the remaining Antigravity processes? (Unsaved changes may be lost.)"
-                                ),
-                                ModernDialogKind.Warning,
-                                I18n.T("بستن اجباری", "Force Close"),
-                                I18n.T("انصراف", "Cancel"),
-                                true
-                            );
-                            if (forceConfirmed)
-                            {
-                                closed = ProcessGuard.CloseAntigravityGracefully(exe, 2000, true, out closeErr);
-                                LogStep("Close force result=" + closed);
-                            }
-                        }
+                        string closeErr;
+                        LogStep(allowForceKill ? "Force closing..." : "Closing gracefully...");
+                        bool closed = ProcessGuard.CloseAntigravityGracefully(exe, allowForceKill ? 2000 : 8000, allowForceKill, out closeErr);
+                        LogStep("Close result=" + closed + " force=" + allowForceKill + (string.IsNullOrEmpty(closeErr) ? "" : (" err=" + closeErr)));
                         if (!closed)
                         {
-                            LogStep("FAIL Antigravity stayed running");
-                            errorMessage = closeErr;
+                            if (!silentPrompts && !allowForceKill)
+                            {
+                                pendingForceCloseErr = closeErr;
+                            }
+                            else
+                            {
+                                LogStep("FAIL Antigravity stayed running");
+                                errorMessage = closeErr;
+                                return false;
+                            }
+                        }
+                    }
+
+                    if (pendingForceCloseErr == null)
+                    {
+                        // Atomic config + DPAPI credential vault swap with full rollback on failure
+                        string previousActiveId = config.ActiveProfileId;
+                        string previousLastUsed = target.LastUsedAt;
+                        bool isSwitchingProfile = !string.Equals(previousActiveId, target.Id, StringComparison.OrdinalIgnoreCase);
+
+                        string outgoingVaultDir = Path.Combine(store.ProfilesDir, ProfileStore.SanitizeProfileId(string.IsNullOrWhiteSpace(previousActiveId) ? "default" : previousActiveId));
+                        string targetVaultDir = Path.Combine(store.ProfilesDir, ProfileStore.SanitizeProfileId(target.Id));
+
+                        System.Collections.Generic.List<CredentialEntry> liveSnapshot = null;
+                        System.Collections.Generic.List<CredentialEntry> targetCreds = null;
+                        bool credentialsModified = false;
+
+                        try
+                        {
+                            if (isSwitchingProfile)
+                            {
+                                liveSnapshot = CredentialVault.ReadLiveCredentials();
+                                if (liveSnapshot.Count > 0)
+                                {
+                                    CredentialVault.SaveVaultAtomic(outgoingVaultDir, liveSnapshot);
+                                }
+                                else
+                                {
+                                    LogStep("Outgoing liveSnapshot empty; keeping prior vault unchanged");
+                                }
+
+                                bool recovered;
+                                targetCreds = CredentialVault.LoadVault(targetVaultDir, out recovered);
+                                CredentialVault.ApplyLiveCredentials(targetCreds);
+                                credentialsModified = true;
+                            }
+
+                            config.ActiveProfileId = target.Id;
+                            target.LastUsedAt = DateTime.UtcNow.ToString("o");
+                            store.SaveAtomic(config);
+                            LogStep("Config saved active=" + target.Id + "; launching Antigravity...");
+
+                            Launcher.LaunchProfile(exe, store, target);
+                            LogStep("PerformSwitch SUCCESS");
+                            return true;
+                        }
+                        catch (Exception ex)
+                        {
+                            LogStep("EXCEPTION: " + ex.GetType().Name + ": " + ex.Message);
+                            if (credentialsModified && liveSnapshot != null)
+                            {
+                                try { CredentialVault.ApplyLiveCredentials(liveSnapshot); } catch { }
+                            }
+
+                            config.ActiveProfileId = previousActiveId;
+                            target.LastUsedAt = previousLastUsed;
+                            try { store.SaveAtomic(config); } catch { store.RollbackFromBackup(); }
+                            errorMessage = I18n.T(
+                                "اجرای پروفایل «" + target.DisplayName + "» ناموفق بود و وضعیت قبلی بازیابی شد:\n",
+                                "Failed to launch profile \"" + target.DisplayName + "\". Previous state was restored:\n"
+                            ) + ex.Message;
                             return false;
                         }
+                        finally
+                        {
+                            CredentialVault.ClearEntriesInMemory(liveSnapshot);
+                            CredentialVault.ClearEntriesInMemory(targetCreds);
+                        }
                     }
                 }
 
-                // Atomic config + DPAPI credential vault swap with full rollback on failure
-                string previousActiveId = config.ActiveProfileId;
-                string previousLastUsed = target.LastUsedAt;
-                bool isSwitchingProfile = !string.Equals(previousActiveId, target.Id, StringComparison.OrdinalIgnoreCase);
-
-                string outgoingVaultDir = Path.Combine(store.ProfilesDir, ProfileStore.SanitizeProfileId(string.IsNullOrWhiteSpace(previousActiveId) ? "default" : previousActiveId));
-                string targetVaultDir = Path.Combine(store.ProfilesDir, ProfileStore.SanitizeProfileId(target.Id));
-
-                System.Collections.Generic.List<CredentialEntry> liveSnapshot = null;
-                System.Collections.Generic.List<CredentialEntry> targetCreds = null;
-                bool credentialsModified = false;
-
-                try
+                // Lock is released BEFORE showing the Force Close confirmation dialog
+                bool forceConfirmed = askConfirm(
+                    I18n.T("بستن اجباری", "Force Close"),
+                    pendingForceCloseErr + I18n.T(
+                        "\n\nآیا مایلید پردازه‌های باقی‌ماندهٔ Antigravity به‌صورت اجباری بسته شوند؟ (تغییرات ذخیره‌نشده ممکن است از دست بروند)",
+                        "\n\nForce close the remaining Antigravity processes? (Unsaved changes may be lost.)"
+                    ),
+                    ModernDialogKind.Warning,
+                    I18n.T("بستن اجباری", "Force Close"),
+                    I18n.T("انصراف", "Cancel"),
+                    true
+                );
+                if (!forceConfirmed)
                 {
-                    if (isSwitchingProfile)
-                    {
-                        // 1. Read live Antigravity credentials strictly into memory
-                        liveSnapshot = CredentialVault.ReadLiveCredentials();
-
-                        // 2. Persist outgoing profile's current session (if non-empty) encrypted with DPAPI
-                        if (liveSnapshot.Count > 0)
-                        {
-                            CredentialVault.SaveVaultAtomic(outgoingVaultDir, liveSnapshot);
-                        }
-                        else
-                        {
-                            LogStep("Outgoing liveSnapshot empty; keeping prior vault unchanged");
-                        }
-
-                        // 3. Load target profile's encrypted vault (null => fresh profile, needs sign-in)
-                        bool recovered;
-                        targetCreds = CredentialVault.LoadVault(targetVaultDir, out recovered);
-
-                        // 4. Swap live Windows Credential Manager entries
-                        CredentialVault.ApplyLiveCredentials(targetCreds);
-                        credentialsModified = true;
-                    }
-
-                    config.ActiveProfileId = target.Id;
-                    target.LastUsedAt = DateTime.UtcNow.ToString("o");
-                    store.SaveAtomic(config);
-                    LogStep("Config saved active=" + target.Id + "; launching Antigravity...");
-
-                    Launcher.LaunchProfile(exe, store, target);
-                    LogStep("PerformSwitch SUCCESS");
-                    return true;
-                }
-                catch (Exception ex)
-                {
-                    LogStep("EXCEPTION: " + ex.GetType().Name + ": " + ex.Message);
-                    // Rollback live Credential Manager entries if they were modified
-                    if (credentialsModified && liveSnapshot != null)
-                    {
-                        try { CredentialVault.ApplyLiveCredentials(liveSnapshot); } catch { }
-                    }
-
-                    // Rollback active profile state
-                    config.ActiveProfileId = previousActiveId;
-                    target.LastUsedAt = previousLastUsed;
-                    try { store.SaveAtomic(config); } catch { store.RollbackFromBackup(); }
-                    errorMessage = I18n.T(
-                        "اجرای پروفایل «" + target.DisplayName + "» ناموفق بود و وضعیت قبلی بازیابی شد:\n",
-                        "Failed to launch profile \"" + target.DisplayName + "\". Previous state was restored:\n"
-                    ) + ex.Message;
+                    LogStep("User cancelled force close dialog");
+                    errorMessage = pendingForceCloseErr;
                     return false;
                 }
-                finally
-                {
-                    CredentialVault.ClearEntriesInMemory(liveSnapshot);
-                    CredentialVault.ClearEntriesInMemory(targetCreds);
-                }
+                allowForceKill = true;
             }
         }
     }

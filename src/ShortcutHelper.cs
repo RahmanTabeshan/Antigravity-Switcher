@@ -9,7 +9,6 @@ namespace AntigravitySwitcher
         public static string CreateProfileShortcut(
             ProfileItem profile,
             string switcherExePath,
-            string antigravityExePath,
             bool onStartMenu)
         {
             if (profile == null) throw new ArgumentNullException("profile");
@@ -38,9 +37,10 @@ namespace AntigravitySwitcher
                 new object[] { linkPath }
             );
 
+            string safeId = ProfileStore.SanitizeProfileId(profile.Id);
             Type scType = shortcut.GetType();
             scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { switcherExePath });
-            scType.InvokeMember("Arguments", BindingFlags.SetProperty, null, shortcut, new object[] { "--switch \"" + profile.Id + "\"" });
+            scType.InvokeMember("Arguments", BindingFlags.SetProperty, null, shortcut, new object[] { "--switch \"" + safeId + "\"" });
             scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { Path.GetDirectoryName(switcherExePath) });
             scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { I18n.T("اجرای امن Antigravity با پروفایل ", "Launch Antigravity safely with profile ") + profile.DisplayName });
 

@@ -34,11 +34,33 @@ namespace AntigravitySwitcher
             _privacyMode = privacyMode;
 
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.Selectable, true);
             BackColor = Theme.BgWindow;
             Height = 122;
             Margin = new Padding(0, 0, 0, 10);
             Cursor = Cursors.Hand;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.ListItem;
+            AccessibleName = profile != null ? profile.DisplayName : "";
+        }
+
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                if (_isActive) { if (DetailsRequested != null) DetailsRequested(this, EventArgs.Empty); }
+                else { if (SwitchRequested != null) SwitchRequested(this, EventArgs.Empty); }
+            }
+            else if (e.KeyCode == Keys.Apps)
+            {
+                e.Handled = true;
+                if (MenuRequested != null) MenuRequested(this, PointToScreen(new Point(Width / 2, Height / 2)));
+            }
+            base.OnKeyDown(e);
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -137,9 +159,11 @@ namespace AntigravitySwitcher
             Color cardBg = _isActive
                 ? (_hover ? Theme.BgCardActiveHover : Theme.BgCardActive)
                 : (_hover ? Theme.BgCardHover : Theme.BgCard);
-            Color borderColor = _isActive
-                ? Theme.BorderActive
-                : (_hover ? Theme.BorderStrong : Theme.Border);
+            Color borderColor = Focused
+                ? Theme.AccentCyan
+                : (_isActive
+                    ? Theme.BorderActive
+                    : (_hover ? Theme.BorderStrong : Theme.Border));
 
             var cardRect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
             using (GraphicsPath path = Theme.CreateRoundRect(cardRect, 12))

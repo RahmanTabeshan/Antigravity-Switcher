@@ -94,8 +94,9 @@ namespace AntigravitySwitcher
                 ForeColor = Theme.TextPrimary,
                 Dock = DockStyle.Fill,
                 Font = Theme.CreateFont(9.5f, FontStyle.Regular),
-                RightToLeft = RightToLeft.Yes,
-                Text = profile.Description ?? ""
+                RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No,
+                Text = profile.Description ?? "",
+                AccessibleName = I18n.T("یادداشت پروفایل", "Profile note")
             };
             noteFrame.Controls.Add(_noteBox);
 
@@ -110,17 +111,20 @@ namespace AntigravitySwitcher
                 TextAlign = ContentAlignment.MiddleLeft
             };
 
-            int startX = 388 - 30;
+            bool rtl = I18n.IsRtl;
+            int startX = rtl ? (388 - 30) : 22;
+            int stepX = rtl ? -38 : 38;
             for (int i = 0; i < Theme.PaletteHexes.Length; i++)
             {
                 string hex = Theme.PaletteHexes[i];
                 var swatch = new Panel
                 {
                     Size = new Size(28, 28),
-                    Location = new Point(startX - (i * 38), 178),
+                    Location = new Point(startX + (i * stepX), 178),
                     Cursor = Cursors.Hand,
                     Tag = hex,
-                    BackColor = Color.Transparent
+                    BackColor = Color.Transparent,
+                    AccessibleName = hex
                 };
                 Theme.EnableDoubleBuffering(swatch);
                 swatch.Paint += DrawSwatch;
@@ -136,28 +140,31 @@ namespace AntigravitySwitcher
             var btnSave = new ModernButton
             {
                 Text = I18n.T("ذخیره", "Save"),
-                Location = new Point(22, 212),
+                Location = new Point(rtl ? 22 : (410 - 22 - 104), 212),
                 Size = new Size(104, 34),
                 FillColor = Theme.AccentBlue,
                 HoverFillColor = Theme.AccentBlueHover,
                 BorderColor = Theme.AccentBlue,
-                TextColor = Color.White
+                TextColor = Color.White,
+                RtlText = rtl
             };
             btnSave.Click += (s, e) => { DialogResult = DialogResult.OK; Close(); };
 
             var btnCancel = new ModernButton
             {
                 Text = I18n.T("انصراف", "Cancel"),
-                Location = new Point(136, 212),
+                Location = new Point(rtl ? 136 : (btnSave.Left - 10 - 92), 212),
                 Size = new Size(92, 34),
                 FillColor = Theme.BgSurface,
                 HoverFillColor = Theme.BgCardHover,
                 BorderColor = Theme.BorderStrong,
-                TextColor = Theme.TextSecondary
+                TextColor = Theme.TextSecondary,
+                RtlText = rtl
             };
             btnCancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
 
             Controls.AddRange(new Control[] { lblAccount, lblHint, lblNote, noteFrame, lblColor, btnSave, btnCancel });
+            AcceptButton = btnSave;
             CancelButton = btnCancel;
         }
 
@@ -345,12 +352,13 @@ namespace AntigravitySwitcher
             var btnClose = new ModernButton
             {
                 Text = I18n.T("بستن", "Close"),
-                Location = new Point(20, 11),
+                Location = new Point(I18n.IsRtl ? 20 : (520 - 20 - 96), 11),
                 Size = new Size(96, 34),
                 FillColor = Theme.BgSurface,
                 HoverFillColor = Theme.BgCardHover,
                 BorderColor = Theme.BorderStrong,
-                TextColor = Theme.TextPrimary
+                TextColor = Theme.TextPrimary,
+                RtlText = I18n.IsRtl
             };
             btnClose.Click += (s, e) => Close();
             footer.Controls.Add(btnClose);
@@ -398,6 +406,7 @@ namespace AntigravitySwitcher
                     Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
                 int y = 52;
+                bool rtl = I18n.IsRtl;
                 foreach (QuotaBucket b in _group.Buckets)
                 {
                     double frac = Math.Max(0, Math.Min(1, b.RemainingFraction));
@@ -409,12 +418,24 @@ namespace AntigravitySwitcher
                         : (string.Equals(b.Window, "weekly", StringComparison.OrdinalIgnoreCase) ? I18n.T("سهمیهٔ هفتگی", "Weekly Quota") : b.Name);
                     string resetText = Theme.FormatCountdown(b.ResetTime);
 
-                    TextRenderer.DrawText(g, pct + "%", fPct, new Rectangle(14, y, 52, 18),
-                        fillColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-                    TextRenderer.DrawText(g, resetText, fLabel, new Rectangle(64, y, 180, 18),
-                        Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | (I18n.IsRtl ? TextFormatFlags.RightToLeft : TextFormatFlags.Default));
-                    TextRenderer.DrawText(g, winName, fLabel, new Rectangle(Width - 190, y, 176, 18),
-                        Theme.TextSecondary, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | (I18n.IsRtl ? TextFormatFlags.RightToLeft : TextFormatFlags.Default));
+                    if (rtl)
+                    {
+                        TextRenderer.DrawText(g, pct + "%", fPct, new Rectangle(14, y, 52, 18),
+                            fillColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                        TextRenderer.DrawText(g, resetText, fLabel, new Rectangle(64, y, 190, 18),
+                            Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis);
+                        TextRenderer.DrawText(g, winName, fLabel, new Rectangle(Width - 190, y, 176, 18),
+                            Theme.TextSecondary, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft);
+                    }
+                    else
+                    {
+                        TextRenderer.DrawText(g, winName, fLabel, new Rectangle(14, y, 160, 18),
+                            Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                        TextRenderer.DrawText(g, resetText, fLabel, new Rectangle(174, y, Width - 240, 18),
+                            Theme.TextMuted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                        TextRenderer.DrawText(g, pct + "%", fPct, new Rectangle(Width - 62, y, 48, 18),
+                            fillColor, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                    }
 
                     var track = new RectangleF(14, y + 22, Width - 28, 8);
                     using (GraphicsPath tp = Theme.CreateRoundRect(track, 4))
@@ -426,7 +447,9 @@ namespace AntigravitySwitcher
                     float fillW = (float)((Width - 28) * frac);
                     if (fillW > 2f)
                     {
-                        var fillRect = new RectangleF(14, y + 22, Math.Max(8f, fillW), 8);
+                        float drawW = Math.Max(8f, fillW);
+                        float fillX = rtl ? (Width - 14 - drawW) : 14f;
+                        var fillRect = new RectangleF(fillX, y + 22, drawW, 8);
                         using (GraphicsPath fp = Theme.CreateRoundRect(fillRect, 4))
                         using (var fb = new SolidBrush(fillColor))
                         {
@@ -649,8 +672,13 @@ namespace AntigravitySwitcher
                 string okLabel = string.IsNullOrWhiteSpace(confirmText) ? I18n.T("تأیید", "Confirm") : confirmText;
                 string noLabel = string.IsNullOrWhiteSpace(cancelText) ? I18n.T("انصراف", "Cancel") : cancelText;
 
-                int okW = Math.Max(118, TextRenderer.MeasureText(okLabel, Theme.CreateFont(9.2f, FontStyle.Bold)).Width + 32);
-                int noW = Math.Max(92, TextRenderer.MeasureText(noLabel, Theme.CreateFont(9.2f, FontStyle.Bold)).Width + 28);
+                int okW;
+                int noW;
+                using (Font btnMeasureFont = Theme.CreateFont(9.2f, FontStyle.Bold))
+                {
+                    okW = Math.Max(118, TextRenderer.MeasureText(okLabel, btnMeasureFont).Width + 32);
+                    noW = Math.Max(92, TextRenderer.MeasureText(noLabel, btnMeasureFont).Width + 28);
+                }
 
                 var btnConfirm = new ModernButton
                 {
@@ -692,7 +720,11 @@ namespace AntigravitySwitcher
             else
             {
                 string okLabel = string.IsNullOrWhiteSpace(confirmText) ? I18n.T("متوجه شدم", "OK") : confirmText;
-                int okW = Math.Max(108, TextRenderer.MeasureText(okLabel, Theme.CreateFont(9.2f, FontStyle.Bold)).Width + 32);
+                int okW;
+                using (Font btnMeasureFont = Theme.CreateFont(9.2f, FontStyle.Bold))
+                {
+                    okW = Math.Max(108, TextRenderer.MeasureText(okLabel, btnMeasureFont).Width + 32);
+                }
 
                 var btnOk = new ModernButton
                 {
@@ -733,9 +765,12 @@ namespace AntigravitySwitcher
                     dlg.StartPosition = FormStartPosition.CenterScreen;
                     dlg.ShowInTaskbar = true;
                     dlg.TopMost = true;
-                    dlg.Icon = Theme.LoadAppIcon();
-                    dlg.Shown += (s, e) => BringToFrontForce(dlg);
-                    dlg.ShowDialog();
+                    using (Icon appIcon = Theme.LoadAppIcon())
+                    {
+                        dlg.Icon = appIcon;
+                        dlg.Shown += (s, e) => BringToFrontForce(dlg);
+                        dlg.ShowDialog();
+                    }
                 }
             }
         }
@@ -762,9 +797,12 @@ namespace AntigravitySwitcher
                     dlg.StartPosition = FormStartPosition.CenterScreen;
                     dlg.ShowInTaskbar = true;
                     dlg.TopMost = true;
-                    dlg.Icon = Theme.LoadAppIcon();
-                    dlg.Shown += (s, e) => BringToFrontForce(dlg);
-                    res = dlg.ShowDialog();
+                    using (Icon appIcon = Theme.LoadAppIcon())
+                    {
+                        dlg.Icon = appIcon;
+                        dlg.Shown += (s, e) => BringToFrontForce(dlg);
+                        res = dlg.ShowDialog();
+                    }
                 }
                 return res == DialogResult.Yes;
             }

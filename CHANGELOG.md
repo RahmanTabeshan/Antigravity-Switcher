@@ -3,6 +3,32 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.14.0] - 2026-12-20
+
+### Added
+- همگام‌سازی زندهٔ `profiles.json` در `MainForm` (`ReloadConfigIfChangedOnDisk` و `SaveConfigAndTrack`) برای جلوگیری از بازنویسی تغییرات بیرونی پلاگین یا `--switch` روی دادهٔ داخل حافظه
+- قفل بین‌پروسسی `Local\AntigravitySwitcher.LogLock` برای چرخش امن `switch.log`
+- پشتیبانی کامل از ناوبری کیبورد (`TabStop`، فوکوس قابل مشاهده، `Enter`/`Space`، `AccessibleRole` و `AccessibleName`) در `ModernButton`، `ModernSelectBox`، `ModernToggle` و `AccountCard`
+- گسترش تست‌های خودکار (`ProfileStore.TryReloadExisting`، `ProcessGuard.IsInsideDirectory` و contention قفل، `Launcher.FindAntigravityExe`، نصب/حذف ایمن `PluginInstaller` در پوشهٔ موقت، `QuotaService` snapshot، بررسی نبود UTF-8 BOM در `VERSION`، اعتبارسنجی `targetId` و نام فایل اجرایی و چرخش لاگ در `mcp_server.js`)
+
+### Changed
+- اجرای غیرمسدودکنندهٔ (Async) جابه‌جایی اکانت در `MainForm` (هم از کارت و هم از System Tray) با بازگرداندن موقعیت اسکرول در `RefreshProfilesUi`
+- ذخیرهٔ فایل `VERSION` بدون UTF-8 BOM در `scripts/build.ps1`
+- ارتقای اکشن‌های CI به `actions/checkout@v7` و `actions/setup-node@v7` (Node 22) و افزودن `paths-ignore` برای تغییرات صرفاً مستنداتی
+- ذکر صریح پیش‌نیاز `Node.js` فقط برای پلاگین اختیاری داخل `README.md` و `README.en.md`
+- حذف متد بلااستفادهٔ `Theme.GetModeLabel` و پارامتر اضافی `antigravityExePath` در `ShortcutHelper.CreateProfileShortcut`
+
+### Fixed
+- خارج کردن دیالوگ‌های تأیید **Close & Switch** و **Force Close** از داخل قفل `switcher.agylock` در `Program.PerformSwitch` و reload آخرین تنظیمات پس از گرفتن قفل
+- ارسال snapshot ثابت `activeProfileId` به `QuotaService.FetchQuotaForProfile` روی ترد پس‌زمینه برای حذف race condition هنگام تغییر هم‌زمان پروفایل فعال
+- رفع نشت handleهای `Font` و `Icon` در `ModernDialog` و آزادسازی `ContextMenuStrip` / `Bitmap` منوها هنگام بسته شدن در `MainForm`
+- نمایش خطای واقعی به‌جای `catch { }` خاموش در ذخیره‌سازی تنظیمات داخل `MainForm`
+- اصلاح شرط ایمنی واقعی در `PluginInstaller.UninstallFrom` (مقایسه با پوشهٔ والد `plugins` و رد کردن symlink/junction) و جایگزینی `EscapeJsonString` با `JavaScriptSerializer`
+- اصلاح تطبیق مرز پوشه در `ProcessGuard.IsInsideDirectory` (جلوگیری از match اشتباه `Antigravity-Backup`)
+- اعتبارسنجی سخت‌گیرانهٔ `targetId` (`^[a-z0-9_-]{1,64}$`)، بررسی نام فایل `Antigravity Switcher.exe` و گزارش خطای واقعی WMI/fallback در `plugin/mcp_server.js`
+- اصلاح چیدمان RTL/LTR در `ProfileEditDialog` (`_noteBox`، رنگ‌ها و دکمه‌ها)، `QuotaDetailDialog` و `QuotaGroupCard`
+- عبور دادن `profile.Id` از `ProfileStore.SanitizeProfileId` در `ShortcutHelper.cs`
+
 ## [1.13.0] - 2026-12-20
 
 ### Added

@@ -22,7 +22,8 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
     throw "فرمت نسخه نامعتبر است: '$Version' (باید مانند 1.2.0 باشد)."
 }
 
-Set-Content -LiteralPath $versionFile -Value $Version -NoNewline -Encoding UTF8
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($versionFile, $Version, $utf8NoBom)
 
 $assemblyVersion = "$Version.0"
 $assemblyInfoContent = @"
@@ -35,10 +36,9 @@ using System.Reflection;
 [assembly: AssemblyFileVersion("$assemblyVersion")]
 [assembly: AssemblyInformationalVersion("$Version")]
 "@
-Set-Content -LiteralPath $assemblyInfoPath -Value $assemblyInfoContent -Encoding UTF8
+[System.IO.File]::WriteAllText($assemblyInfoPath, $assemblyInfoContent, $utf8NoBom)
 
 # Keep plugin and installer default versions synchronized with VERSION
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $pluginJsonPath = Join-Path $root 'plugin\plugin.json'
 if (Test-Path -LiteralPath $pluginJsonPath) {
     $pluginJson = [System.IO.File]::ReadAllText($pluginJsonPath, $utf8NoBom)

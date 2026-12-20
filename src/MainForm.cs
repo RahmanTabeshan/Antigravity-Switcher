@@ -115,6 +115,8 @@ namespace AntigravitySwitcher
         private string _lastCardsSignature = "";
         private readonly HashSet<string> _syncingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private bool _isSyncAllRunning;
+        private bool _isSwitchRunning;
+        private DateTime _lastConfigWriteUtc = DateTime.MinValue;
         private bool _allowExit;
         private readonly PictureBox _logoBox;
         private readonly Icon _appIcon;
@@ -125,6 +127,7 @@ namespace AntigravitySwitcher
         {
             _store = store;
             _config = config;
+            _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
 
             Theme.EnsureFontsLoaded();
             I18n.SetLanguage(_config.Language);
@@ -406,8 +409,10 @@ namespace AntigravitySwitcher
             };
             _trayToggle.CheckedChanged += (s, e) =>
             {
-                _config.CloseToTray = _trayToggle.Checked;
-                try { _store.SaveAtomic(_config); } catch { }
+                bool desired = _trayToggle.Checked;
+                ReloadConfigIfChangedOnDisk(false);
+                _config.CloseToTray = desired;
+                SaveConfigAndTrack(true);
             };
 
             _lblTray = new Label
@@ -441,13 +446,19 @@ namespace AntigravitySwitcher
             };
             _trayIcon.DoubleClick += (s, e) => RestoreFromTray();
 
-            // Auto-detect newly signed-in Gmail display names every 2.5s
+            // Auto-detect newly signed-in Gmail names and external updates (plugin / --switch / --sync-all)
             _statusTimer = new Timer { Interval = 2500 };
             _statusTimer.Tick += (s, e) =>
             {
-                if (_store.RefreshAccountEmails(_config))
+                bool reloaded = ReloadConfigIfChangedOnDisk(true);
+                bool emailChanged = _store.RefreshAccountEmails(_config);
+                if (emailChanged)
                 {
-                    RefreshProfilesUi(true);
+                    _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
+                }
+                if (reloaded || emailChanged)
+                {
+                    RefreshProfilesUi(reloaded);
                 }
             };
             _statusTimer.Start();
@@ -572,9 +583,83 @@ namespace AntigravitySwitcher
             catch { }
         }
 
+        private bool ReloadConfigIfChangedOnDisk(bool applyUiIfAppearanceChanged)
+        {
+            DateTime writeUtc = _store.GetConfigWriteTimeUtc();
+            if (writeUtc == DateTime.MinValue || writeUtc == _lastConfigWriteUtc) return false;
+
+            SwitcherConfig latest = _store.TryReloadExisting();
+            if (latest == null) return false;
+
+            bool langChanged = !string.Equals(I18n.Normalize(latest.Language), I18n.Normalize(_config.Language), StringComparison.OrdinalIgnoreCase);
+            bool themeChanged = !string.Equals(Theme.NormalizeMode(latest.ThemeMode), Theme.NormalizeMode(_config.ThemeMode), StringComparison.OrdinalIgnoreCase);
+            _config = latest;
+            _lastConfigWriteUtc = writeUtc;
+
+            if (applyUiIfAppearanceChanged && (langChanged || themeChanged))
+            {
+                I18n.SetLanguage(_config.Language);
+                Theme.ApplyMode(_config.ThemeMode);
+                ApplyThemeAndLanguage();
+            }
+            return true;
+        }
+
+        private bool SaveConfigAndTrack(bool showErrorDialog)
+        {
+            try
+            {
+                _store.SaveAtomic(_config);
+                _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (showErrorDialog && !IsDisposed && IsHandleCreated)
+                {
+                    ModernDialog.ShowInfo(
+                        this,
+                        Text,
+                        I18n.T("ذخیرهٔ تنظیمات ناموفق بود:\n", "Failed to save settings:\n") + ex.Message,
+                        ModernDialogKind.Error
+                    );
+                }
+                return false;
+            }
+        }
+
+        private void DisposeMenuOnClose(ContextMenuStrip menu)
+        {
+            if (menu == null) return;
+            menu.Closed += (s, e) =>
+            {
+                Action disposeAction = () =>
+                {
+                    foreach (ToolStripItem item in menu.Items)
+                    {
+                        if (item.Image != null)
+                        {
+                            try { item.Image.Dispose(); } catch { }
+                            item.Image = null;
+                        }
+                    }
+                    menu.Dispose();
+                };
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try { BeginInvoke(disposeAction); } catch { }
+                }
+                else
+                {
+                    disposeAction();
+                }
+            };
+        }
+
         private void ShowThemeMenu()
         {
             var menu = Theme.CreateDarkMenu();
+            DisposeMenuOnClose(menu);
             string cur = Theme.NormalizeMode(_config.ThemeMode);
 
             Action<string, string, SelectIcon> addChoice = (modeKey, label, iconKind) =>
@@ -602,6 +687,7 @@ namespace AntigravitySwitcher
         private void ShowLanguageMenu()
         {
             var menu = Theme.CreateDarkMenu();
+            DisposeMenuOnClose(menu);
             menu.ImageScalingSize = new Size(18, 14);
             string cur = I18n.Normalize(_config.Language);
 
@@ -627,18 +713,20 @@ namespace AntigravitySwitcher
 
         private void SetThemeMode(string mode)
         {
+            ReloadConfigIfChangedOnDisk(false);
             string normalized = Theme.NormalizeMode(mode);
             _config.ThemeMode = normalized;
-            try { _store.SaveAtomic(_config); } catch { }
+            SaveConfigAndTrack(true);
             Theme.ApplyMode(normalized);
             ApplyThemeAndLanguage();
         }
 
         private void SetLanguage(string lang)
         {
+            ReloadConfigIfChangedOnDisk(false);
             string normalized = I18n.Normalize(lang);
             _config.Language = normalized;
-            try { _store.SaveAtomic(_config); } catch { }
+            SaveConfigAndTrack(true);
             I18n.SetLanguage(normalized);
             ApplyThemeAndLanguage();
         }
@@ -734,6 +822,16 @@ namespace AntigravitySwitcher
                 _lblTray.RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No;
                 _lblTray.Text = I18n.T("ماندن در Tray", "Keep in Tray");
 
+                _themeSelect.AccessibleName = I18n.T("انتخاب تم", "Theme selector") + ": " + _themeSelect.Text;
+                _langSelect.AccessibleName = I18n.T("انتخاب زبان", "Language selector") + ": " + _langSelect.Text;
+                _btnPrivacy.AccessibleName = _btnPrivacy.Text;
+                _btnAdd.AccessibleName = _btnAdd.Text;
+                _btnSync.AccessibleName = _btnSync.Text;
+                _btnPlugin.AccessibleName = _btnPlugin.Text;
+                _btnDataFolder.AccessibleName = _btnDataFolder.Text;
+                _btnBrowseExe.AccessibleName = _btnBrowseExe.Text;
+                _trayToggle.AccessibleName = _lblTray.Text;
+
                 _kpiCount.BackColor = Theme.BgWindow;
                 _kpiActive.BackColor = Theme.BgWindow;
                 _kpiQuota.BackColor = Theme.BgWindow;
@@ -758,10 +856,12 @@ namespace AntigravitySwitcher
 
         private void TogglePrivacyMode()
         {
+            ReloadConfigIfChangedOnDisk(false);
             _config.PrivacyMode = !_config.PrivacyMode;
-            try { _store.SaveAtomic(_config); } catch { }
+            SaveConfigAndTrack(true);
 
             _btnPrivacy.Text = _config.PrivacyMode ? I18n.T("نمایش ایمیل", "Show Emails") : I18n.T("مخفی‌سازی", "Hide Emails");
+            _btnPrivacy.AccessibleName = _btnPrivacy.Text;
             _btnPrivacy.FillColor = _config.PrivacyMode ? Theme.AccentAmberBg : Theme.BgSurface;
             _btnPrivacy.HoverFillColor = _config.PrivacyMode ? Theme.PrivacyActiveHover : Theme.BgCardHover;
             _btnPrivacy.BorderColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.Border;
@@ -793,7 +893,10 @@ namespace AntigravitySwitcher
 
         private void RefreshProfilesUi(bool forceRebuild)
         {
-            _store.RefreshAccountEmails(_config);
+            if (_store.RefreshAccountEmails(_config))
+            {
+                _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
+            }
             UpdateKpiCards();
             RebuildTrayMenu();
 
@@ -802,6 +905,7 @@ namespace AntigravitySwitcher
             _lastCardsSignature = sig;
 
             _sectionLabel.Text = I18n.T("اکانت‌های ذخیره‌شده (", "Saved Accounts (") + _config.Profiles.Count + ")";
+            Point prevScroll = _cardsHost.AutoScrollPosition;
 
             _cardsHost.SuspendLayout();
             try
@@ -838,6 +942,10 @@ namespace AntigravitySwitcher
             {
                 _cardsHost.ResumeLayout(true);
                 LayoutAccountCards();
+                if (prevScroll.Y != 0)
+                {
+                    _cardsHost.AutoScrollPosition = new Point(0, Math.Abs(prevScroll.Y));
+                }
             }
         }
 
@@ -902,6 +1010,7 @@ namespace AntigravitySwitcher
         private void ShowCardContextMenu(ProfileItem p, bool isActive, Point screenPt)
         {
             var menu = Theme.CreateDarkMenu();
+            DisposeMenuOnClose(menu);
             menu.ShowImageMargin = false;
 
             if (!isActive)
@@ -979,16 +1088,7 @@ namespace AntigravitySwitcher
                     : p.DisplayName;
                 var item = new ToolStripMenuItem((isActive ? "● " : "") + label);
                 if (isActive) item.ForeColor = Theme.AccentGreen;
-                item.Click += (s, e) =>
-                {
-                    string err;
-                    bool ok = Program.PerformSwitch(_store, _config, capture.Id, true, out err);
-                    if (!ok && !string.IsNullOrEmpty(err))
-                    {
-                        _trayIcon.ShowBalloonTip(4000, "Antigravity Switcher", err, ToolTipIcon.Warning);
-                    }
-                    RefreshProfilesUi(true);
-                };
+                item.Click += (s, e) => SwitchToProfileAsync(capture.Id, true);
                 _trayMenu.Items.Add(item);
             }
 
@@ -1008,7 +1108,9 @@ namespace AntigravitySwitcher
         {
             try
             {
+                ReloadConfigIfChangedOnDisk(false);
                 ProfileItem added = _store.AddBlankProfile(_config);
+                _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
                 RefreshProfilesUi(true);
 
                 bool switchNow = ModernDialog.ShowConfirm(
@@ -1042,7 +1144,9 @@ namespace AntigravitySwitcher
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 try
                 {
+                    ReloadConfigIfChangedOnDisk(false);
                     _store.UpdateProfile(_config, p.Id, p.Name, dlg.ProfileNote, dlg.ProfileColorHex);
+                    _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
                     RefreshProfilesUi(true);
                 }
                 catch (Exception ex)
@@ -1072,7 +1176,9 @@ namespace AntigravitySwitcher
 
             try
             {
+                ReloadConfigIfChangedOnDisk(false);
                 _store.RemoveProfileFromList(_config, p.Id, false);
+                _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
                 RefreshProfilesUi(true);
             }
             catch (Exception ex)
@@ -1084,42 +1190,98 @@ namespace AntigravitySwitcher
 
         private void SwitchToProfile(ProfileItem p)
         {
-            string error;
-            bool ok = Program.PerformSwitch(_store, _config, p.Id, false, out error, this);
-            if (!ok && !string.IsNullOrEmpty(error))
+            if (p == null) return;
+            SwitchToProfileAsync(p.Id, false);
+        }
+
+        private void SwitchToProfileAsync(string profileId, bool fromTray)
+        {
+            if (_isSwitchRunning || string.IsNullOrWhiteSpace(profileId)) return;
+            ReloadConfigIfChangedOnDisk(false);
+            SwitcherConfig snapshot = _store.TryReloadExisting() ?? _config;
+            _isSwitchRunning = true;
+
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
-                ModernDialog.ShowInfo(this, Text, error, ModernDialogKind.Warning);
-            }
-            RefreshProfilesUi(true);
+                string error;
+                Func<string, string, ModernDialogKind, string, string, bool, bool> uiConfirm =
+                    delegate(string title, string message, ModernDialogKind kind, string okText, string cancelText, bool danger)
+                    {
+                        if (IsDisposed || !IsHandleCreated) return false;
+                        bool result = false;
+                        try
+                        {
+                            Invoke(new Action(() =>
+                            {
+                                result = ModernDialog.ShowConfirm(this, title, message, kind, okText, cancelText, danger);
+                            }));
+                        }
+                        catch { }
+                        return result;
+                    };
+
+                bool ok = Program.PerformSwitch(_store, snapshot, profileId, fromTray, out error, this, fromTray ? null : uiConfirm);
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        _isSwitchRunning = false;
+                        ReloadConfigIfChangedOnDisk(false);
+                        if (!ok && !string.IsNullOrEmpty(error))
+                        {
+                            if (fromTray)
+                            {
+                                _trayIcon.ShowBalloonTip(4000, "Antigravity Switcher", error, ToolTipIcon.Warning);
+                            }
+                            else
+                            {
+                                ModernDialog.ShowInfo(this, Text, error, ModernDialogKind.Warning);
+                            }
+                        }
+                        RefreshProfilesUi(true);
+                    }));
+                }
+                catch { }
+            });
         }
 
         private void SyncSingleProfileAsync(ProfileItem profile)
         {
             if (profile == null || _isSyncAllRunning || _syncingIds.Contains(profile.Id)) return;
+            ReloadConfigIfChangedOnDisk(false);
 
-            _syncingIds.Add(profile.Id);
-            SetCardSyncingState(profile.Id, true);
+            string targetId = profile.Id;
+            string activeIdSnapshot = _config.ActiveProfileId;
+
+            _syncingIds.Add(targetId);
+            SetCardSyncingState(targetId, true);
 
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
                 string err;
-                QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(_store, _config, profile, out err);
+                QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(_store, activeIdSnapshot, targetId, out err);
                 if (IsDisposed || !IsHandleCreated) return;
 
                 try
                 {
                     BeginInvoke(new Action(() =>
                     {
-                        _syncingIds.Remove(profile.Id);
+                        _syncingIds.Remove(targetId);
                         if (snap != null)
                         {
-                            profile.Quota = snap;
-                            try { _store.SaveAtomic(_config); } catch { }
+                            ReloadConfigIfChangedOnDisk(false);
+                            ProfileItem latestTarget = _store.FindById(_config, targetId);
+                            if (latestTarget != null)
+                            {
+                                latestTarget.Quota = snap;
+                                SaveConfigAndTrack(true);
+                            }
                             RefreshProfilesUi(true);
                         }
                         else
                         {
-                            SetCardSyncingState(profile.Id, false);
+                            SetCardSyncingState(targetId, false);
                             if (!string.IsNullOrEmpty(err))
                             {
                                 ModernDialog.ShowInfo(this, I18n.T("به‌روزرسانی سهمیه", "Refresh Quota"), err, ModernDialogKind.Warning);
@@ -1134,7 +1296,14 @@ namespace AntigravitySwitcher
         private void SyncAllProfilesAsync()
         {
             if (_isSyncAllRunning) return;
-            var targets = new List<ProfileItem>(_config.Profiles);
+            ReloadConfigIfChangedOnDisk(false);
+
+            string activeIdSnapshot = _config.ActiveProfileId;
+            var targets = new List<KeyValuePair<string, string>>();
+            foreach (ProfileItem p in _config.Profiles)
+            {
+                targets.Add(new KeyValuePair<string, string>(p.Id, p.DisplayName));
+            }
             if (targets.Count == 0) return;
 
             _isSyncAllRunning = true;
@@ -1147,23 +1316,24 @@ namespace AntigravitySwitcher
                 int skipCount = 0;
                 var failedNotes = new List<string>();
 
-                foreach (ProfileItem p in targets)
+                foreach (KeyValuePair<string, string> entry in targets)
                 {
-                    ProfileItem capture = p;
+                    string targetId = entry.Key;
+                    string targetDisplay = entry.Value;
                     if (IsDisposed || !IsHandleCreated) return;
                     try
                     {
                         BeginInvoke(new Action(() =>
                         {
-                            _syncingIds.Add(capture.Id);
-                            SetCardSyncingState(capture.Id, true);
+                            _syncingIds.Add(targetId);
+                            SetCardSyncingState(targetId, true);
                         }));
                     }
                     catch { }
 
-                    // Snapshot target IDs only; never mutate shared _config on ThreadPool thread
+                    // Immutable ID snapshot only; never read mutable _config from ThreadPool thread
                     string err;
-                    QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(_store, _config, capture, out err);
+                    QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(_store, activeIdSnapshot, targetId, out err);
                     bool succeeded = (snap != null);
                     if (succeeded) okCount++;
                     else
@@ -1171,7 +1341,7 @@ namespace AntigravitySwitcher
                         skipCount++;
                         if (!string.IsNullOrEmpty(err))
                         {
-                            failedNotes.Add(capture.DisplayName + ": " + err);
+                            failedNotes.Add(targetDisplay + ": " + err);
                         }
                     }
 
@@ -1180,11 +1350,16 @@ namespace AntigravitySwitcher
                     {
                         BeginInvoke(new Action(() =>
                         {
-                            _syncingIds.Remove(capture.Id);
+                            _syncingIds.Remove(targetId);
                             if (succeeded)
                             {
-                                capture.Quota = snap;
-                                try { _store.SaveAtomic(_config); } catch { }
+                                ReloadConfigIfChangedOnDisk(false);
+                                ProfileItem latestTarget = _store.FindById(_config, targetId);
+                                if (latestTarget != null)
+                                {
+                                    latestTarget.Quota = snap;
+                                    SaveConfigAndTrack(true);
+                                }
                             }
                             RefreshProfilesUi(true);
                         }));
@@ -1247,8 +1422,7 @@ namespace AntigravitySwitcher
             try
             {
                 string switcherExe = Application.ExecutablePath;
-                string agyExe = Launcher.FindAntigravityExe(_config.AntigravityExePath);
-                string created = ShortcutHelper.CreateProfileShortcut(p, switcherExe, agyExe, onStartMenu);
+                string created = ShortcutHelper.CreateProfileShortcut(p, switcherExe, onStartMenu);
                 ModernDialog.ShowInfo(this, Text, I18n.T("شورتکات ساخته شد:\n", "Shortcut created:\n") + created,
                     ModernDialogKind.Success);
             }
@@ -1291,6 +1465,7 @@ namespace AntigravitySwitcher
             }
 
             var menu = Theme.CreateDarkMenu();
+            DisposeMenuOnClose(menu);
             menu.ShowImageMargin = false;
 
             var updateItem = new ToolStripMenuItem(I18n.T("به‌روزرسانی شورتکات در Antigravity", "Update Shortcut in Antigravity"));
@@ -1409,16 +1584,11 @@ namespace AntigravitySwitcher
                                     "Antigravity.exe|Antigravity.exe|Executables (*.exe)|*.exe");
                 if (ofd.ShowDialog(this) != DialogResult.OK) return;
 
+                ReloadConfigIfChangedOnDisk(false);
                 _config.AntigravityExePath = ofd.FileName;
-                try
+                if (SaveConfigAndTrack(true))
                 {
-                    _store.SaveAtomic(_config);
                     RefreshProfilesUi(true);
-                }
-                catch (Exception ex)
-                {
-                    ModernDialog.ShowInfo(this, Text, I18n.T("ذخیرهٔ مسیر ناموفق بود:\n", "Failed to save path:\n") + ex.Message,
-                        ModernDialogKind.Error);
                 }
             }
         }
