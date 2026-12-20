@@ -54,16 +54,16 @@
 
 | Feature | Details |
 | :--- | :--- |
-| **Native Single-File Desktop App** | Zero web UI or Node.js dependency for the desktop app; bundles **Vazirmatn** fonts (4 weights), custom borderless icon, and plugin files inside the `.exe` |
+| **Native Single-File App** | Lightweight Windows app with no web UI or Node.js dependency; bundles the **Vazirmatn** font |
 | **DPAPI-Protected Credential Switching** | Atomically saves and restores `gemini:antigravity` & `gemini:antigravity-unified` in Windows Credential Manager encrypted with `DataProtectionScope.CurrentUser` |
 | **Shared Chats & Workspaces** | Each account uses an isolated `--user-data-dir` under `%LOCALAPPDATA%\AntigravitySwitcher\profiles\`, while `%USERPROFILE%\.gemini\` remains shared and untouched |
 | **Cross-Process Lock & Rollback** | Acquires `switcher.agylock`, verifies `Antigravity.exe` & `language_server.exe` exit completely, and rolls back automatically on launch failure |
-| **Quota & Base Models Sync** | Reads `5h` and `weekly` limits, reset countdowns, and deduplicated base model names (no `High/Low/...` effort suffixes) via the official `agy.exe` CLI |
+| **Quota & Base Models Sync** | Displays `5h` and `weekly` limits, reset countdowns, and base model names via `agy.exe` |
 | **Per-Card & Sync-All Refresh** | Click `↻` on any card (even inactive ones without closing Antigravity) or **Sync All** at the bottom dock |
 | **One-Click Add Account** | Creates a new isolated profile in one click and automatically picks up the Gmail address once you sign in inside Antigravity |
-| **Bilingual & Multi-Theme** | **English (LTR)** default with live switch to **فارسی (RTL)** (IR/GB flags) + **Dark / Light / System** themes |
+| **Bilingual & Multi-Theme** | **English** (default) and **فارسی (RTL)** + **Dark / Light / System** themes |
 | **Privacy / Streamer Mode** | Masks Gmail addresses across cards, KPIs, and dialogs for safe screenshots and screen sharing |
-| **Optional Antigravity Plugin** | **Add to Antigravity** installs the official global `account-switcher` plugin under `%USERPROFILE%\.gemini\config\plugins\account-switcher\` |
+| **Optional Antigravity Plugin** | **Add to Antigravity** installs the global `account-switcher` plugin |
 
 ---
 
@@ -104,7 +104,7 @@ Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravit
 ### 4. Optional In-App Antigravity Shortcut
 - Click **Add to Antigravity** in the bottom dock and restart Antigravity once.
 - **Account Switcher** appears in the sidebar and reads live data from `%LOCALAPPDATA%\AntigravitySwitcher\profiles.json` — new accounts appear automatically without reinstalling the plugin.
-- Includes a live **EN ↔ فارسی** flag toggle inside the plugin panel and spawns `Antigravity Switcher.exe` outside Antigravity's Windows Job Object via WMI (`Win32_Process.Create`) so switching completes reliably after Antigravity closes.
+- Language switching (**English / فارسی**) is also available directly inside the plugin panel.
 
 ---
 
