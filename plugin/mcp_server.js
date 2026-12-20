@@ -7,7 +7,7 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 
 const APP_URI = 'ui://account-switcher/launcher.html';
-const SERVER_INFO = { name: 'account-switcher', version: '1.16.0' };
+const SERVER_INFO = { name: 'account-switcher', version: '1.16.1' };
 const PROTOCOL_VERSION = '2025-03-26';
 const MAX_LOG_BYTES = 256 * 1024;
 
@@ -153,13 +153,15 @@ function logSwitchEvent(msg) {
 
     try { lockFd = fs.openSync(lockFile, 'wx'); } catch {}
 
-    try {
-      if (fs.existsSync(logPath) && fs.statSync(logPath).size >= MAX_LOG_BYTES) {
-        const oldPath = logPath + '.old';
-        if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
-        fs.renameSync(logPath, oldPath);
-      }
-    } catch {}
+    if (lockFd !== null) {
+      try {
+        if (fs.existsSync(logPath) && fs.statSync(logPath).size >= MAX_LOG_BYTES) {
+          const oldPath = logPath + '.old';
+          if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+          fs.renameSync(logPath, oldPath);
+        }
+      } catch {}
+    }
     const line = `${new Date().toISOString()} [mcp] ${msg}\n`;
     fs.appendFileSync(logPath, line, 'utf8');
   } catch {} finally {
@@ -218,7 +220,10 @@ function spawnOutsideJob(args) {
         stdio: 'ignore',
         windowsHide: true,
       });
+      let fellBack = false;
       const fallback = (reason) => {
+        if (fellBack) return;
+        fellBack = true;
         logSwitchEvent(`WMI fallback (${reason})`);
         spawnDetachedChecked(exe, args, cwd, reason).then(resolve, reject);
       };
@@ -269,7 +274,8 @@ function runSyncAll() {
     const timer = setTimeout(() => {
       try {
         if (process.platform === 'win32' && child.pid) {
-          spawn('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
+          const tk = spawn('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
+          tk.on('error', () => {});
         } else {
           child.kill();
         }
@@ -505,6 +511,18 @@ function buildLauncherHtml() {
     const list = document.getElementById('list');
     list.innerHTML = '';
     const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+    if (!accounts.length) {
+      const empty = document.createElement('div');
+      empty.className = 'card';
+      empty.style.justifyContent = 'center';
+      empty.style.color = 'var(--muted)';
+      empty.style.fontSize = '12px';
+      empty.textContent = lang === 'en'
+        ? 'No accounts saved yet — open Desktop App to add one.'
+        : 'هنوز اکانتی ذخیره نشده است — برای افزودن اکانت، اپ دسکتاپ را باز کنید.';
+      list.appendChild(empty);
+      return;
+    }
     for (const acc of accounts) {
       const card = document.createElement('div');
       card.className = 'card' + (acc.isActive ? ' active' : '');

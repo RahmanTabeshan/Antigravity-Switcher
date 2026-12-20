@@ -15,7 +15,7 @@
 
   <p>
     <a href="https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest">
-      <img src="https://img.shields.io/badge/Release-v1.16.0-2563EB?style=flat-square" alt="Release" />
+      <img src="https://img.shields.io/badge/Release-v1.16.1-2563EB?style=flat-square" alt="Release" />
     </a>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0891B2?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/.NET%20Framework-4.0%2B-047857?style=flat-square" alt=".NET Framework" />
@@ -52,12 +52,12 @@
 
 Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest):
 
-1. **Windows Installer (Recommended):** `Antigravity-Switcher-Setup-1.16.0.exe`
+1. **Windows Installer (Recommended):** `Antigravity-Switcher-Setup-1.16.1.exe`
    - Per-user install to `%LOCALAPPDATA%\Programs\Antigravity Switcher\` (no Administrator prompt required)
    - Desktop & Start Menu shortcuts with the custom borderless icon
    - Optional checkbox during setup: **Add optional shortcut plugin inside Antigravity** (`mcp_config.json` is generated dynamically at install time)
    - Clean uninstaller in **Add/Remove Programs** (keeps saved account profiles intact)
-2. **Portable Single-File Executable:** `Antigravity-Switcher-Portable-1.16.0.exe`
+2. **Portable Single-File Executable:** `Antigravity-Switcher-Portable-1.16.1.exe`
 
 > Verify downloads against `SHA256SUMS.txt` attached to each release. Because this open-source binary is unsigned, Windows SmartScreen may show a warning — choose **More info → Run anyway** after verifying the checksum. See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
@@ -168,7 +168,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 powershell -ExecutionPolicy Bypass -File tests/RunTests.ps1
 
 # Build Installer (Setup.exe), Portable executable, and SHA256SUMS.txt
-powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.16.0
+powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.16.1
 
 # (Optional) Regenerate assets/app.ico and preview PNG
 powershell -ExecutionPolicy Bypass -File scripts/generate-icon.ps1

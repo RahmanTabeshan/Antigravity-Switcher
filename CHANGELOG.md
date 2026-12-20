@@ -3,6 +3,15 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.16.1] - 2026-12-21
+
+### Fixed
+- **پلاگین MCP ([plugin/mcp_server.js](plugin/mcp_server.js)):**
+  - اجرای rotation در `logSwitchEvent` فقط هنگام در دست داشتن واقعی قفل (`if (lockFd !== null)`)
+  - افزودن گارد `fellBack` در `spawnOutsideJob` برای جلوگیری از اجرای مضاعف `fallback`
+  - افزودن `.on('error', () => {})` روی `taskkill.exe` در timeout تابع `runSyncAll`
+  - افزودن پیام حالت خالی (دوزبانه) در پنل پلاگین وقتی هیچ اکانتی ذخیره نشده است
+
 ## [1.16.0] - 2026-12-21
 
 ### Fixed
