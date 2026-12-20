@@ -3,6 +3,14 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.16.2] - 2026-12-21
+
+### Fixed
+- **رفع باگ بازنویسی نام نمایشی (`AccountEmail`) اکانت پیش‌فرض و اکانت‌های غیرفعال:**
+  - وقتی ابزارهای بیرونی مثل `agy.exe` روی اکانت دیگری اجرا می‌شدند، مقدار `agy.onboarding.lastLoginUsername` در فایل سیستم `AppData\Roaming\Antigravity\app_storage.json` تغییر می‌کرد و `ProfileStore.RefreshAccountEmails()` نام نمایشی پروفایل `default` را با ایمیل اکانت دیگر جایگزین می‌کرد (نمایش ایمیل تکراری روی دو کارت).
+  - اکنون `RefreshAccountEmails` هیچ‌گاه ایمیل پروفایل `default` را وقتی غیرفعال است نمی‌خواند، ایمیل ازپیش‌ثبت‌شدهٔ هیچ پروفایل غیرفعالی را بازنویسی نمی‌کند، هنگام `QuotaSwap` (یا وقتی زمان تغییر فایل `default\app_storage.json` متعلق به `QuotaSwap` یا قدیمی‌تر از `LastUsedAt` باشد) از آن صرف‌نظر می‌کند.
+  - افزودن تست‌های رگرسیون کامل در `ProfileStore.RefreshAccountEmails` (`tests/CoreTests.cs`).
+
 ## [1.16.1] - 2026-12-21
 
 ### Fixed

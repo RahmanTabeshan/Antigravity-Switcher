@@ -152,20 +152,68 @@ namespace AntigravitySwitcher
         /// <summary>
         /// Reads ONLY the non-secret "agy.onboarding.lastLoginUsername" key from each profile's
         /// app_storage.json so the UI can show Antigravity's own Gmail display name automatically.
+        /// Never overwrites an existing email for inactive profiles or when agy.exe touches the
+        /// default system app_storage.json during another account's session or QuotaSwap.
         /// Never reads any token, cookie, or auth field.
         /// </summary>
         public bool RefreshAccountEmails(SwitcherConfig config)
+        {
+            return RefreshAccountEmails(config, GetDefaultAntigravityDataDir());
+        }
+
+        public bool RefreshAccountEmails(SwitcherConfig config, string defaultSystemDataDir)
         {
             if (config == null || config.Profiles == null) return false;
             lock (_syncRoot)
             {
                 bool changed = false;
+                bool quotaSwapActive = QuotaService.IsQuotaSwapInProgress;
+                DateTime quotaSwapTouchedUtc = QuotaService.LastQuotaSwapDefaultStorageWriteUtc;
 
                 foreach (ProfileItem p in config.Profiles)
                 {
                     if (p == null) continue;
-                    string email = ReadLastLoginUsername(GetProfileDataDir(p));
-                    if (!string.IsNullOrWhiteSpace(email) && !string.Equals(p.AccountEmail, email, StringComparison.Ordinal))
+                    bool isActive = string.Equals(p.Id, config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
+                    bool hasKnownEmail = !string.IsNullOrWhiteSpace(p.AccountEmail);
+
+                    // 1. External CLI tools (e.g. agy.exe) always write into the default system app_storage.json.
+                    //    Never read it for the default profile unless the default profile is actually active.
+                    if (p.IsDefaultSystemProfile && !isActive) continue;
+
+                    // 2. Never overwrite an already-known display email for any inactive profile.
+                    if (hasKnownEmail && !isActive) continue;
+
+                    // 3. Never trust default app_storage.json while QuotaSwap is running.
+                    if (p.IsDefaultSystemProfile && quotaSwapActive) continue;
+
+                    string dataDir = p.IsDefaultSystemProfile ? defaultSystemDataDir : GetProfileDataDir(p);
+                    DateTime storageWriteUtc;
+                    string email = ReadLastLoginUsername(dataDir, out storageWriteUtc);
+                    if (string.IsNullOrWhiteSpace(email)) continue;
+
+                    // 4. Ignore default app_storage.json writes made by QuotaSwap or stale from before switching back.
+                    if (p.IsDefaultSystemProfile)
+                    {
+                        if (quotaSwapTouchedUtc != DateTime.MinValue && storageWriteUtc == quotaSwapTouchedUtc)
+                        {
+                            continue;
+                        }
+                        if (hasKnownEmail && !string.IsNullOrWhiteSpace(p.LastUsedAt))
+                        {
+                            DateTime lastUsedUtc;
+                            if (DateTime.TryParse(
+                                    p.LastUsedAt,
+                                    System.Globalization.CultureInfo.InvariantCulture,
+                                    System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal,
+                                    out lastUsedUtc) &&
+                                storageWriteUtc < lastUsedUtc)
+                            {
+                                continue;
+                            }
+                        }
+                    }
+
+                    if (!string.Equals(p.AccountEmail, email, StringComparison.Ordinal))
                     {
                         p.AccountEmail = email;
                         changed = true;
@@ -180,14 +228,16 @@ namespace AntigravitySwitcher
             }
         }
 
-        private string ReadLastLoginUsername(string profileDataDir)
+        private string ReadLastLoginUsername(string profileDataDir, out DateTime writeTimeUtc)
         {
+            writeTimeUtc = DateTime.MinValue;
             if (string.IsNullOrWhiteSpace(profileDataDir)) return "";
             string appStoragePath = Path.Combine(profileDataDir, "app_storage.json");
             if (!File.Exists(appStoragePath)) return "";
 
             try
             {
+                writeTimeUtc = File.GetLastWriteTimeUtc(appStoragePath);
                 string json = File.ReadAllText(appStoragePath, Encoding.UTF8);
                 if (string.IsNullOrWhiteSpace(json)) return "";
                 var dict = _serializer.DeserializeObject(json) as Dictionary<string, object>;

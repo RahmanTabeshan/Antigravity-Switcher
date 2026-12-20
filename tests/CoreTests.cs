@@ -220,9 +220,13 @@ namespace AntigravitySwitcherTests
         private static void TestRefreshAccountEmails(string root)
         {
             string dir = NewSubDir(root, "ps-emails");
+            string fakeDefaultDir = NewSubDir(root, "ps-emails-default-sys");
             var store = new ProfileStore(dir);
             string warning;
             SwitcherConfig cfg = store.Load(out warning);
+            ProfileItem def = cfg.Profiles[0];
+            def.AccountEmail = "owner@example.com";
+            def.LastUsedAt = DateTime.UtcNow.AddMinutes(-10).ToString("o");
             ProfileItem p = store.AddProfile(cfg, "Second", "", "#8B5CF6");
             string pDir = store.GetProfileDataDir(p);
 
@@ -232,7 +236,7 @@ namespace AntigravitySwitcherTests
                 Encoding.UTF8
             );
 
-            bool changed = store.RefreshAccountEmails(cfg);
+            bool changed = store.RefreshAccountEmails(cfg, fakeDefaultDir);
             Assert(changed, "RefreshAccountEmails should report change");
             AssertEqual("demo.user@example.com", p.AccountEmail, "Should read Gmail display username");
 
@@ -243,8 +247,56 @@ namespace AntigravitySwitcherTests
                 "{\"agy.onboarding.lastLoginUsername\":\"line1\\nline2\"}",
                 Encoding.UTF8
             );
-            store.RefreshAccountEmails(cfg);
+            store.RefreshAccountEmails(cfg, fakeDefaultDir);
             AssertEqual("", pBad.AccountEmail ?? "", "Username containing newline must be ignored");
+
+            // Rule 1: inactive default profile must NEVER be overwritten by default system app_storage.json
+            cfg.ActiveProfileId = p.Id;
+            store.SaveAtomic(cfg);
+            string defStorage = Path.Combine(fakeDefaultDir, "app_storage.json");
+            File.WriteAllText(defStorage, "{\"agy.onboarding.lastLoginUsername\":\"other.account@example.com\"}", Encoding.UTF8);
+            store.RefreshAccountEmails(cfg, fakeDefaultDir);
+            AssertEqual("owner@example.com", def.AccountEmail, "Inactive default profile email must not be overwritten");
+
+            // Rule 2: inactive isolated profile with existing email must NOT be overwritten
+            cfg.ActiveProfileId = def.Id;
+            def.LastUsedAt = DateTime.UtcNow.AddMinutes(5).ToString("o");
+            store.SaveAtomic(cfg);
+            File.WriteAllText(
+                Path.Combine(pDir, "app_storage.json"),
+                "{\"agy.onboarding.lastLoginUsername\":\"hijacked@example.com\"}",
+                Encoding.UTF8
+            );
+            store.RefreshAccountEmails(cfg, fakeDefaultDir);
+            AssertEqual("demo.user@example.com", p.AccountEmail, "Inactive isolated profile email must not be overwritten");
+
+            // Rule 4a: stale default app_storage.json older than LastUsedAt must NOT overwrite active default email
+            File.SetLastWriteTimeUtc(defStorage, DateTime.UtcNow.AddMinutes(-30));
+            store.RefreshAccountEmails(cfg, fakeDefaultDir);
+            AssertEqual("owner@example.com", def.AccountEmail, "Stale default app_storage.json must not overwrite email");
+
+            // Rule 4b: fresh default app_storage.json matching LastQuotaSwapDefaultStorageWriteUtc must NOT overwrite
+            DateTime swapWrite = DateTime.UtcNow.AddMinutes(10);
+            File.WriteAllText(defStorage, "{\"agy.onboarding.lastLoginUsername\":\"swapped@example.com\"}", Encoding.UTF8);
+            File.SetLastWriteTimeUtc(defStorage, swapWrite);
+            QuotaService.LastQuotaSwapDefaultStorageWriteUtc = File.GetLastWriteTimeUtc(defStorage);
+            try
+            {
+                store.RefreshAccountEmails(cfg, fakeDefaultDir);
+                AssertEqual("owner@example.com", def.AccountEmail, "QuotaSwap-touched app_storage.json must not overwrite default email");
+            }
+            finally
+            {
+                QuotaService.LastQuotaSwapDefaultStorageWriteUtc = DateTime.MinValue;
+            }
+
+            // Fresh legitimate login on active default (newer than LastUsedAt and not from QuotaSwap) SHOULD update
+            DateTime legitWrite = DateTime.UtcNow.AddMinutes(12);
+            File.WriteAllText(defStorage, "{\"agy.onboarding.lastLoginUsername\":\"new.owner@example.com\"}", Encoding.UTF8);
+            File.SetLastWriteTimeUtc(defStorage, legitWrite);
+            bool updated = store.RefreshAccountEmails(cfg, fakeDefaultDir);
+            Assert(updated, "Fresh active default login should update email");
+            AssertEqual("new.owner@example.com", def.AccountEmail, "Updated default email mismatch");
         }
 
         private static void TestTryReloadExisting(string root)

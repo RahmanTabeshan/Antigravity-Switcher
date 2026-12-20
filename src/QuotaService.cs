@@ -5,12 +5,47 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace AntigravitySwitcher
 {
     internal static class QuotaService
     {
+        private static int _quotaSwapDepth;
+        private static long _lastQuotaSwapDefaultStorageTicks;
+
+        public static bool IsQuotaSwapInProgress
+        {
+            get { return Interlocked.CompareExchange(ref _quotaSwapDepth, 0, 0) > 0; }
+        }
+
+        public static DateTime LastQuotaSwapDefaultStorageWriteUtc
+        {
+            get
+            {
+                long ticks = Interlocked.Read(ref _lastQuotaSwapDefaultStorageTicks);
+                return ticks > 0 ? new DateTime(ticks, DateTimeKind.Utc) : DateTime.MinValue;
+            }
+            internal set
+            {
+                Interlocked.Exchange(ref _lastQuotaSwapDefaultStorageTicks, value == DateTime.MinValue ? 0 : value.ToUniversalTime().Ticks);
+            }
+        }
+
+        private static DateTime GetDefaultAppStorageWriteTimeUtc()
+        {
+            try
+            {
+                string path = Path.Combine(ProfileStore.GetDefaultAntigravityDataDir(), "app_storage.json");
+                return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
+            }
+            catch
+            {
+                return DateTime.MinValue;
+            }
+        }
+
         public static string FindAgyCli()
         {
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -214,6 +249,8 @@ namespace AntigravitySwitcher
                 List<CredentialEntry> liveSnapshot = null;
                 List<CredentialEntry> targetCreds = null;
                 bool swapped = false;
+                DateTime defaultStorageBeforeUtc = GetDefaultAppStorageWriteTimeUtc();
+                Interlocked.Increment(ref _quotaSwapDepth);
 
                 try
                 {
@@ -239,6 +276,11 @@ namespace AntigravitySwitcher
                 }
                 finally
                 {
+                    DateTime defaultStorageAfterUtc = GetDefaultAppStorageWriteTimeUtc();
+                    if (defaultStorageAfterUtc != DateTime.MinValue && defaultStorageAfterUtc != defaultStorageBeforeUtc)
+                    {
+                        LastQuotaSwapDefaultStorageWriteUtc = defaultStorageAfterUtc;
+                    }
                     if (swapped && liveSnapshot != null)
                     {
                         try
@@ -253,6 +295,7 @@ namespace AntigravitySwitcher
                     }
                     CredentialVault.ClearEntriesInMemory(liveSnapshot);
                     CredentialVault.ClearEntriesInMemory(targetCreds);
+                    Interlocked.Decrement(ref _quotaSwapDepth);
                 }
             }
         }
