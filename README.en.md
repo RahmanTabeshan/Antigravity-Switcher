@@ -99,6 +99,10 @@ Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravit
 - **Account Switcher** appears in the sidebar and reads live data from `%LOCALAPPDATA%\AntigravitySwitcher\profiles.json` — new accounts appear automatically without reinstalling the plugin.
 - Language switching (**English / فارسی**) is also available directly inside the plugin panel.
 
+<p align="center">
+  <img src="docs/screenshots/plugin-panel-en.png" alt="Account Switcher plugin panel inside Antigravity" width="84%" />
+</p>
+
 ### 5. Language, Theme & Privacy Mode
 - Switch live between **English** (default) and **فارسی (RTL)**, and choose **Dark / Light / System** theme from the top header.
 - Toggle Privacy Mode to mask Gmail addresses across cards and dialogs for screenshots or screen sharing.
