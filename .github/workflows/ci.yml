@@ -53,6 +53,7 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             throw "Expected non-zero exit code for unknown extra flag on --switch"
           }
+          $global:LASTEXITCODE = 0
           Write-Host "CLI --version verified: $ver (and --switch extra flag rejected)"
 
       - name: Compile Inno Setup installer
