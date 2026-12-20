@@ -1,0 +1,191 @@
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+$srcDir = Join-Path $root 'src'
+$testFile = Join-Path $PSScriptRoot 'CoreTests.cs'
+$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("AgySwitcherRunTests_" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+
+try {
+    # 1. Compile and run C# core unit tests in a temp directory
+    $cscCandidates = @(
+        "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+        "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+    )
+    $csc = $cscCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $csc) {
+        throw "csc.exe (.NET Framework 4.0.30319) not found."
+    }
+
+    $testExe = Join-Path $tempDir 'CoreTests.exe'
+    $sources = (Get-ChildItem -LiteralPath $srcDir -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName }) + @($testFile)
+    $cscArgs = @(
+        '/nologo',
+        '/target:exe',
+        '/main:AntigravitySwitcherTests.CoreTests',
+        '/platform:anycpu',
+        '/utf8output',
+        "/out:$testExe",
+        '/reference:System.dll',
+        '/reference:System.Core.dll',
+        '/reference:System.Drawing.dll',
+        '/reference:System.Windows.Forms.dll',
+        '/reference:System.Web.Extensions.dll',
+        '/reference:System.Security.dll'
+    ) + $sources
+
+    Write-Host "=== 1. Compiling C# core tests ==="
+    & $csc @cscArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Test compilation failed (exit $LASTEXITCODE)."
+    }
+
+    Write-Host "=== 2. Running C# core tests ==="
+    & $testExe
+    if ($LASTEXITCODE -ne 0) {
+        throw "C# core tests failed (exit $LASTEXITCODE)."
+    }
+
+    # 3. Verify version consistency across VERSION, AssemblyInfo, plugin.json, mcp_server.js, and .iss
+    Write-Host "=== 3. Checking version consistency ==="
+    $expectedVersion = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw -Encoding UTF8).Trim()
+    $pluginJson = Get-Content -LiteralPath (Join-Path $root 'plugin\plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($pluginJson.version -ne $expectedVersion) {
+        throw "plugin/plugin.json version mismatch: '$($pluginJson.version)' != '$expectedVersion'"
+    }
+    $asmInfo = Get-Content -LiteralPath (Join-Path $root 'src\AssemblyInfo.cs') -Raw -Encoding UTF8
+    if ($asmInfo -notmatch [regex]::Escape("AssemblyInformationalVersion(`"$expectedVersion`")")) {
+        throw "src/AssemblyInfo.cs version mismatch (expected $expectedVersion)"
+    }
+    $iss = Get-Content -LiteralPath (Join-Path $root 'installer\AntigravitySwitcher.iss') -Raw -Encoding UTF8
+    if ($iss -notmatch [regex]::Escape("#define MyAppVersion `"$expectedVersion`"")) {
+        throw "installer/AntigravitySwitcher.iss default version mismatch (expected $expectedVersion)"
+    }
+    $mcpJs = Get-Content -LiteralPath (Join-Path $root 'plugin\mcp_server.js') -Raw -Encoding UTF8
+    if ($mcpJs -notmatch [regex]::Escape("version: '$expectedVersion'")) {
+        throw "plugin/mcp_server.js SERVER_INFO.version mismatch (expected $expectedVersion)"
+    }
+    Write-Host "[PASS] Version consistency verified: $expectedVersion"
+
+    # 4. Syntax-check and JSON-RPC smoke test for plugin/mcp_server.js
+    Write-Host "=== 4. Running MCP plugin smoke test ==="
+    $node = Get-Command 'node' -ErrorAction SilentlyContinue
+    if (-not $node) {
+        throw "Node.js is required to test plugin/mcp_server.js."
+    }
+    $mcpPath = Join-Path $root 'plugin\mcp_server.js'
+    & $node.Source --check $mcpPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "node --check failed on plugin/mcp_server.js"
+    }
+
+    $fakeLocalAppData = Join-Path $tempDir 'localappdata'
+    $fakeCfgDir = Join-Path $fakeLocalAppData 'AntigravitySwitcher'
+    New-Item -ItemType Directory -Path $fakeCfgDir -Force | Out-Null
+    $fakeProfiles = @{
+        SchemaVersion = 1
+        ActiveProfileId = 'default'
+        Language = 'en'
+        ThemeMode = 'dark'
+        Profiles = @(
+            @{
+                Id = 'default'
+                Name = 'Default'
+                AccountEmail = 'alpha@example.com'
+                Quota = @{
+                    UpdatedAt = '2026-12-20T12:00:00Z'
+                    Groups = @(
+                        @{
+                            Name = 'Gemini'
+                            Buckets = @(
+                                @{ Window = '5h'; RemainingFraction = 0.8 },
+                                @{ Window = 'weekly'; RemainingFraction = 0.5 }
+                            )
+                        }
+                    )
+                    AvailableModels = @('Gemini Helium', 'Gemini Hydrogen')
+                }
+            }
+        )
+    } | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText((Join-Path $fakeCfgDir 'profiles.json'), $fakeProfiles, (New-Object System.Text.UTF8Encoding($false)))
+
+    $smokeScript = @"
+const assert = require('assert');
+const { spawn } = require('child_process');
+const readline = require('readline');
+
+const serverPath = process.argv[1];
+const expectedVersion = process.argv[2];
+const child = spawn(process.execPath, [serverPath], {
+  env: { ...process.env, LOCALAPPDATA: process.argv[3] },
+  stdio: ['pipe', 'pipe', 'pipe']
+});
+
+const rl = readline.createInterface({ input: child.stdout });
+const pending = new Map();
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.id && pending.has(msg.id)) {
+    const resolve = pending.get(msg.id);
+    pending.delete(msg.id);
+    resolve(msg);
+  }
+});
+
+function call(id, method, params) {
+  return new Promise((resolve) => {
+    pending.set(id, resolve);
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params: params || {} }) + '\n');
+  });
+}
+
+(async () => {
+  const init = await call(1, 'initialize', {});
+  assert.strictEqual(init.result.serverInfo.version, expectedVersion, 'SERVER_INFO version mismatch');
+
+  const tools = await call(2, 'tools/list', {});
+  const names = tools.result.tools.map((t) => t.name);
+  assert(names.includes('open_account_switcher') && names.includes('app_sync_all') && names.includes('app_set_language'));
+
+  const resList = await call(3, 'resources/list', {});
+  assert.strictEqual(resList.result.resources.length, 1);
+
+  const resRead = await call(4, 'resources/read', { uri: resList.result.resources[0].uri });
+  const html = resRead.result.contents[0].text;
+  assert(html.includes("version: '" + expectedVersion + "'"), 'appInfo.version in HTML must match expectedVersion');
+
+  const listAcc = await call(5, 'tools/call', { name: 'list_accounts', arguments: {} });
+  assert.strictEqual(listAcc.result.structuredContent.accounts.length, 1);
+  assert.strictEqual(listAcc.result.structuredContent.accounts[0].displayName, 'alpha@example.com');
+  assert.strictEqual(listAcc.result.structuredContent.accounts[0].fiveHourPct, 80);
+  assert.strictEqual(listAcc.result.structuredContent.accounts[0].weeklyPct, 50);
+
+  const setFa = await call(6, 'tools/call', { name: 'app_set_language', arguments: { language: 'fa' } });
+  assert.strictEqual(setFa.result.structuredContent.language, 'fa');
+
+  const setEn = await call(7, 'tools/call', { name: 'app_set_language', arguments: { language: 'en' } });
+  assert.strictEqual(setEn.result.structuredContent.language, 'en');
+
+  child.kill();
+  console.log('[PASS] MCP plugin JSON-RPC smoke test');
+})().catch((err) => {
+  child.kill();
+  console.error('[FAIL] MCP smoke test:', err);
+  process.exit(1);
+});
+"@
+    $smokePath = Join-Path $tempDir 'mcp_smoke.js'
+    [System.IO.File]::WriteAllText($smokePath, $smokeScript, (New-Object System.Text.UTF8Encoding($false)))
+    & $node.Source $smokePath $mcpPath $expectedVersion $fakeLocalAppData
+    if ($LASTEXITCODE -ne 0) {
+        throw "MCP plugin smoke test failed."
+    }
+
+    Write-Host "ALL TESTS PASSED."
+}
+finally {
+    if (Test-Path -LiteralPath $tempDir) {
+        Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

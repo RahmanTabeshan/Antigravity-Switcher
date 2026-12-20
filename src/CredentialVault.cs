@@ -176,7 +176,7 @@ namespace AntigravitySwitcher
                 }
             }
 
-            throw new InvalidDataException("خواندن فایل نشست رمزگذاری‌شدهٔ پروفایل ناموفق بود.", lastError);
+            throw new InvalidDataException(I18n.T("خواندن فایل نشست رمزگذاری‌شدهٔ پروفایل ناموفق بود.", "Failed to read the profile's encrypted session vault."), lastError);
         }
 
         public static void ClearEntriesInMemory(List<CredentialEntry> entries)

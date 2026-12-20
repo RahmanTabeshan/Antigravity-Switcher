@@ -547,15 +547,18 @@ namespace AntigravitySwitcher
             }
 
             // Measure message height cleanly with word wrap
-            Font msgFont = Theme.CreateFont(9.2f, FontStyle.Regular);
             TextFormatFlags msgFlags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix |
                                        (rtl ? (TextFormatFlags.Right | TextFormatFlags.RightToLeft) : TextFormatFlags.Left);
-            Size measured = TextRenderer.MeasureText(
-                message ?? "",
-                msgFont,
-                new Size(msgAreaWidth, int.MaxValue),
-                msgFlags
-            );
+            Size measured;
+            using (Font measureFont = Theme.CreateFont(9.2f, FontStyle.Regular))
+            {
+                measured = TextRenderer.MeasureText(
+                    message ?? "",
+                    measureFont,
+                    new Size(msgAreaWidth, int.MaxValue),
+                    msgFlags
+                );
+            }
             int msgHeight = Math.Max(42, measured.Height + 6);
             int bodyHeight = Math.Max(iconSize + 36, msgHeight + 64);
             int footerHeight = 60;
@@ -596,7 +599,6 @@ namespace AntigravitySwitcher
             };
 
             int textX = rtl ? pad : (pad + iconSize + 16);
-            Font headingFont = Theme.CreateFont(10.5f, FontStyle.Bold);
             string headingText = title ?? "";
             string bodyText = message ?? "";
             Rectangle headingRect = new Rectangle(textX, 20, msgAreaWidth, 24);
@@ -612,8 +614,12 @@ namespace AntigravitySwitcher
                 TextFormatFlags bFlags = (rtl ? (TextFormatFlags.Right | TextFormatFlags.RightToLeft) : TextFormatFlags.Left) |
                                          TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
 
-                TextRenderer.DrawText(g, headingText, headingFont, headingRect, Theme.TextPrimary, hFlags);
-                TextRenderer.DrawText(g, bodyText, msgFont, bodyRect, Theme.TextSecondary, bFlags);
+                using (Font headingFont = Theme.CreateFont(10.5f, FontStyle.Bold))
+                using (Font bodyFont = Theme.CreateFont(9.2f, FontStyle.Regular))
+                {
+                    TextRenderer.DrawText(g, headingText, headingFont, headingRect, Theme.TextPrimary, hFlags);
+                    TextRenderer.DrawText(g, bodyText, bodyFont, bodyRect, Theme.TextSecondary, bFlags);
+                }
             };
 
             bodyPanel.Controls.Add(iconBadge);

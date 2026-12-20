@@ -15,7 +15,7 @@
 
   <p>
     <a href="https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest">
-      <img src="https://img.shields.io/badge/Release-v1.12.0-2563EB?style=flat-square" alt="Release" />
+      <img src="https://img.shields.io/badge/Release-v1.13.0-2563EB?style=flat-square" alt="Release" />
     </a>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0891B2?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/.NET%20Framework-4.0%2B-047857?style=flat-square" alt=".NET Framework" />
@@ -71,14 +71,14 @@
 
 از صفحهٔ [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest) دانلود کنید:
 
-1. **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.12.0.exe`
+1. **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.13.0.exe`
    - نصب در مسیر ثابت `%LOCALAPPDATA%\Programs\Antigravity Switcher\` بدون نیاز به دسترسی Admin
    - ساخت شورتکات دسکتاپ و منوی استارت با آیکون اختصاصی
-   - گزینهٔ اختیاری **«Add optional shortcut plugin inside Antigravity»** داخل ویزارد نصب
+   - گزینهٔ اختیاری **«Add optional shortcut plugin inside Antigravity»** داخل ویزارد نصب (فایل `mcp_config.json` هنگام نصب به‌صورت پویا ساخته می‌شود)
    - حذف استاندارد از **Add/Remove Programs** (با حفظ اکانت‌ها و پروفایل‌های ذخیره‌شده)
-2. **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.12.0.exe` (~744 KB)
+2. **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.13.0.exe`
 
-> **نکته:** صحت فایل‌های دانلودشده را می‌توانید با `SHA256SUMS.txt` در همان Release بررسی کنید.
+> **نکته:** صحت فایل‌های دانلودشده را می‌توانید با `SHA256SUMS.txt` در همان Release بررسی کنید. از آنجا که فایل اجرایی این پروژهٔ متن‌باز بدون گواهی امضای کد (Code Signing) است، ممکن است Windows SmartScreen هشدار دهد؛ در این صورت با زدن **More info → Run anyway** اجرا کنید. تغییرات کامل هر نسخه در [CHANGELOG.md](CHANGELOG.md) ثبت شده است.
 
 ---
 
@@ -157,8 +157,11 @@
 # کامپایل فایل اجرایی مستقل (تک‌فایلی)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
+# اجرای تست‌های خودکار (بدون دست زدن به داده‌های واقعی کاربر)
+powershell -ExecutionPolicy Bypass -File tests/RunTests.ps1
+
 # تولید هم‌زمان فایل نصبی (Setup.exe)، پرتابل و SHA256SUMS.txt
-powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.12.0
+powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.13.0
 
 # (اختیاری) بازتولید آیکون اختصاصی assets/app.ico
 powershell -ExecutionPolicy Bypass -File scripts/generate-icon.ps1

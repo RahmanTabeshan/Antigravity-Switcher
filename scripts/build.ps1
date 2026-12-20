@@ -37,6 +37,52 @@ using System.Reflection;
 "@
 Set-Content -LiteralPath $assemblyInfoPath -Value $assemblyInfoContent -Encoding UTF8
 
+# Keep plugin and installer default versions synchronized with VERSION
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$pluginJsonPath = Join-Path $root 'plugin\plugin.json'
+if (Test-Path -LiteralPath $pluginJsonPath) {
+    $pluginJson = [System.IO.File]::ReadAllText($pluginJsonPath, $utf8NoBom)
+    $updatedPluginJson = [System.Text.RegularExpressions.Regex]::Replace(
+        $pluginJson,
+        '("version"\s*:\s*")[^"]+(")',
+        "`${1}$Version`${2}"
+    )
+    if ($updatedPluginJson -ne $pluginJson) {
+        [System.IO.File]::WriteAllText($pluginJsonPath, $updatedPluginJson, $utf8NoBom)
+    }
+}
+
+$mcpServerPath = Join-Path $root 'plugin\mcp_server.js'
+if (Test-Path -LiteralPath $mcpServerPath) {
+    $mcpJs = [System.IO.File]::ReadAllText($mcpServerPath, $utf8NoBom)
+    $updatedMcpJs = [System.Text.RegularExpressions.Regex]::Replace(
+        $mcpJs,
+        "(const SERVER_INFO = \{[^}]*version:\s*')[^']+(')",
+        "`${1}$Version`${2}"
+    )
+    $updatedMcpJs = [System.Text.RegularExpressions.Regex]::Replace(
+        $updatedMcpJs,
+        "(appInfo:\s*\{[^}]*version:\s*')(?!\$\{)[^']+(')",
+        "`${1}$Version`${2}"
+    )
+    if ($updatedMcpJs -ne $mcpJs) {
+        [System.IO.File]::WriteAllText($mcpServerPath, $updatedMcpJs, $utf8NoBom)
+    }
+}
+
+$issPath = Join-Path $root 'installer\AntigravitySwitcher.iss'
+if (Test-Path -LiteralPath $issPath) {
+    $issText = [System.IO.File]::ReadAllText($issPath, $utf8NoBom)
+    $updatedIss = [System.Text.RegularExpressions.Regex]::Replace(
+        $issText,
+        '(#define MyAppVersion ")[^"]+(")',
+        "`${1}$Version`${2}"
+    )
+    if ($updatedIss -ne $issText) {
+        [System.IO.File]::WriteAllText($issPath, $updatedIss, $utf8NoBom)
+    }
+}
+
 $cscCandidates = @(
     "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
     "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe"

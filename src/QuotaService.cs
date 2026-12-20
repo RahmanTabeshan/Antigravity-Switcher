@@ -53,10 +53,14 @@ namespace AntigravitySwitcher
 
             string usageOut;
             string usageErr;
-            int usageExit = RunProcess(agyExe, "usage --json", 20000, out usageOut, out usageErr);
+            int usageExit = RunProcess(agyExe, "usage --json", 15000, out usageOut, out usageErr);
             if (usageExit != 0 || string.IsNullOrWhiteSpace(usageOut))
             {
-                errorMessage = "خواندن سهمیه از agy usage --json ناموفق بود (کد خروج: " + usageExit + ").";
+                string detail = TruncateDetail(usageErr);
+                errorMessage = I18n.T(
+                    "خواندن سهمیه از agy usage --json ناموفق بود (کد خروج: " + usageExit + ")" + (detail.Length > 0 ? ": " + detail : "."),
+                    "Failed to read quota from agy usage --json (exit code: " + usageExit + ")" + (detail.Length > 0 ? ": " + detail : ".")
+                );
                 return null;
             }
 
@@ -71,14 +75,14 @@ namespace AntigravitySwitcher
                 var root = serializer.DeserializeObject(usageOut) as Dictionary<string, object>;
                 if (root == null)
                 {
-                    errorMessage = "ساختار JSON دریافتی از agy usage معتبر نیست.";
+                    errorMessage = I18n.T("ساختار JSON دریافتی از agy usage معتبر نیست.", "Invalid JSON received from agy usage.");
                     return null;
                 }
 
                 string status = GetString(root, "status");
                 if (!string.Equals(status, "SUCCESS", StringComparison.OrdinalIgnoreCase))
                 {
-                    errorMessage = "وضعیت سهمیه ناموفق بود: " + (status ?? "نامشخص");
+                    errorMessage = I18n.T("وضعیت سهمیه ناموفق بود: ", "Quota status failed: ") + (status ?? I18n.T("نامشخص", "Unknown"));
                     return null;
                 }
 
@@ -122,14 +126,14 @@ namespace AntigravitySwitcher
             }
             catch (Exception ex)
             {
-                errorMessage = "خطا در پردازش خروجی agy usage: " + ex.Message;
+                errorMessage = I18n.T("خطا در پردازش خروجی agy usage: ", "Failed to parse agy usage output: ") + ex.Message;
                 return null;
             }
 
             // Fetch available models (best-effort; do not fail whole sync if models list errors)
             string modelsOut;
             string modelsErr;
-            int modelsExit = RunProcess(agyExe, "models", 20000, out modelsOut, out modelsErr);
+            int modelsExit = RunProcess(agyExe, "models", 15000, out modelsOut, out modelsErr);
             if (modelsExit == 0 && !string.IsNullOrWhiteSpace(modelsOut))
             {
                 foreach (string rawLine in modelsOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
@@ -212,6 +216,7 @@ namespace AntigravitySwitcher
 
                     CredentialVault.ApplyLiveCredentials(targetCreds);
                     swapped = true;
+                    Program.LogStep("QuotaSwap START target=" + target.Id);
 
                     return FetchActiveQuotaAndModels(out errorMessage);
                 }
@@ -224,7 +229,15 @@ namespace AntigravitySwitcher
                 {
                     if (swapped && liveSnapshot != null)
                     {
-                        try { CredentialVault.ApplyLiveCredentials(liveSnapshot); } catch { }
+                        try
+                        {
+                            CredentialVault.ApplyLiveCredentials(liveSnapshot);
+                            Program.LogStep("QuotaSwap RESTORED target=" + target.Id);
+                        }
+                        catch
+                        {
+                            Program.LogStep("QuotaSwap RESTORE FAILED target=" + target.Id);
+                        }
                     }
                     CredentialVault.ClearEntriesInMemory(liveSnapshot);
                     CredentialVault.ClearEntriesInMemory(targetCreds);
@@ -292,18 +305,18 @@ namespace AntigravitySwitcher
         public static string FormatDetailedReport(ProfileItem profile)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("اکانت: " + profile.DisplayName);
+            sb.AppendLine(I18n.T("اکانت: ", "Account: ") + profile.DisplayName);
             QuotaSnapshot q = profile.Quota;
             if (q == null)
             {
-                sb.AppendLine("اطلاعات سهمیه هنوز دریافت نشده است.");
+                sb.AppendLine(I18n.T("اطلاعات سهمیه هنوز دریافت نشده است.", "Quota has not been synced yet."));
                 return sb.ToString();
             }
 
             DateTime updatedUtc;
             if (DateTime.TryParse(q.UpdatedAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out updatedUtc))
             {
-                sb.AppendLine("آخرین همگام‌سازی: " + updatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"));
+                sb.AppendLine(I18n.T("آخرین همگام‌سازی: ", "Last synced: ") + updatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"));
             }
 
             sb.AppendLine();
@@ -323,9 +336,9 @@ namespace AntigravitySwitcher
                     DateTime resetUtc;
                     if (DateTime.TryParse(b.ResetTime, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out resetUtc))
                     {
-                        resetLocal = " (ریست: " + resetUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + ")";
+                        resetLocal = I18n.T(" (ریست: ", " (Resets: ") + resetUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + ")";
                     }
-                    sb.AppendLine("  - " + b.Name + ": " + (pct >= 0 ? pct + "%" : "نامشخص") + resetLocal);
+                    sb.AppendLine("  - " + b.Name + ": " + (pct >= 0 ? pct + "%" : I18n.T("نامشخص", "Unknown")) + resetLocal);
                 }
                 sb.AppendLine();
             }
@@ -333,7 +346,7 @@ namespace AntigravitySwitcher
             var distinctModels = GetDistinctBaseModels(q.AvailableModels);
             if (distinctModels.Count > 0)
             {
-                sb.AppendLine("■ مدل‌های در دسترس (" + distinctModels.Count + "):");
+                sb.AppendLine(I18n.T("■ مدل‌های در دسترس (", "■ Available models (") + distinctModels.Count + "):");
                 foreach (string m in distinctModels)
                 {
                     sb.AppendLine("  - " + m);
@@ -341,6 +354,13 @@ namespace AntigravitySwitcher
             }
 
             return sb.ToString();
+        }
+
+        private static string TruncateDetail(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "";
+            string single = text.Replace("\r", " ").Replace("\n", " ").Trim();
+            return single.Length > 180 ? single.Substring(0, 180) + "..." : single;
         }
 
         private static int RunProcess(string fileName, string args, int timeoutMs, out string stdout, out string stderr)
@@ -367,7 +387,21 @@ namespace AntigravitySwitcher
                 var errTask = proc.StandardError.ReadToEndAsync();
                 if (!proc.WaitForExit(timeoutMs))
                 {
-                    try { proc.Kill(); } catch { }
+                    try
+                    {
+                        using (var tk = Process.Start(new ProcessStartInfo
+                        {
+                            FileName = "taskkill.exe",
+                            Arguments = "/T /F /PID " + proc.Id,
+                            UseShellExecute = false,
+                            CreateNoWindow = true
+                        }))
+                        {
+                            if (tk != null) tk.WaitForExit(3000);
+                        }
+                    }
+                    catch { }
+                    try { if (!proc.HasExited) proc.Kill(); } catch { }
                     return -2;
                 }
                 stdout = outTask.Result ?? "";

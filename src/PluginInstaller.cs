@@ -24,7 +24,7 @@ namespace AntigravitySwitcher
         public static void Install(string switcherExePath)
         {
             if (string.IsNullOrWhiteSpace(switcherExePath) || !File.Exists(switcherExePath))
-                throw new FileNotFoundException("Antigravity Switcher.exe پیدا نشد.");
+                throw new FileNotFoundException(I18n.T("فایل اجرایی Antigravity Switcher.exe پیدا نشد.", "Antigravity Switcher.exe was not found."));
 
             string pluginDir = GetPluginDir();
             string assetsDir = Path.Combine(pluginDir, "assets");
@@ -67,10 +67,10 @@ namespace AntigravitySwitcher
             string pluginDir = GetPluginDir();
             if (!Directory.Exists(pluginDir)) return;
 
-            // Safety check: only delete strictly inside .gemini\config\plugins\account-switcher
+            // Safety check: only delete the exact global plugin directory
             string fullTarget = Path.GetFullPath(pluginDir).TrimEnd(Path.DirectorySeparatorChar);
-            string expectedSuffix = Path.Combine(".gemini", "config", "plugins", PluginDirName);
-            if (!fullTarget.EndsWith(expectedSuffix, StringComparison.OrdinalIgnoreCase))
+            string expectedFull = Path.GetFullPath(GetPluginDir()).TrimEnd(Path.DirectorySeparatorChar);
+            if (!string.Equals(fullTarget, expectedFull, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException("Unexpected plugin directory path.");
             }

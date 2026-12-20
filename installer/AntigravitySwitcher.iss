@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.11.1"
+  #define MyAppVersion "1.13.0"
 #endif
 
 #define MyAppName "Antigravity Switcher"
@@ -43,6 +43,7 @@ Name: "installplugin"; Description: "Add optional shortcut plugin inside &Antigr
 [Files]
 Source: "..\Antigravity Switcher.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.en.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -54,4 +55,5 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-plugin"; Flags: runhid
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+; Note: Inno Setup executes [UninstallRun] only during full uninstall, not during in-place upgrades.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-plugin"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAgyPlugin"

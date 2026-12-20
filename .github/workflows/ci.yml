@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Syntax-check MCP plugin server
+        run: node --check plugin/mcp_server.js
+
+      - name: Build Antigravity Switcher
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
+
+      - name: Run automated tests
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/RunTests.ps1
+
+      - name: Verify CLI smoke output
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'Antigravity Switcher.exe'
+          $ver = (& $exe --version | Out-String).Trim()
+          $expected = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
+          if ($ver -ne $expected) {
+            throw "Version mismatch: got '$ver', expected '$expected'"
+          }
+          Write-Host "CLI --version verified: $ver"

@@ -51,7 +51,7 @@ namespace AntigravitySwitcher
         {
             if (string.IsNullOrWhiteSpace(antigravityExe) || !File.Exists(antigravityExe))
             {
-                throw new FileNotFoundException("فایل اجرایی Antigravity.exe پیدا نشد. لطفاً مسیر آن را در تنظیمات انتخاب کنید.");
+                throw new FileNotFoundException(I18n.T("فایل اجرایی Antigravity.exe پیدا نشد. لطفاً مسیر آن را در تنظیمات انتخاب کنید.", "Antigravity.exe was not found. Please select it from App Path."));
             }
             if (profile == null) throw new ArgumentNullException("profile");
 

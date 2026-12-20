@@ -3,6 +3,29 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.13.0] - 2026-12-20
+
+### Added
+- مجموعهٔ تست خودکار بدون وابستگی (`tests/CoreTests.cs` و `tests/RunTests.ps1`) شامل تست‌های `ProfileStore`، رمزنگاری/بازیابی DPAPI در `CredentialVault`، `QuotaService`، `I18n`، `Theme` و تست smoke JSON-RPC پلاگین `mcp_server.js` همراه با بررسی یکپارچگی نسخه
+- گردش‌کار GitHub Actions CI (`.github/workflows/ci.yml`) روی `windows-latest` برای بیلد، تست خودکار، `node --check` و تست CLI
+- فایل `.gitattributes` برای یکدست‌سازی پایان خطوط (LF/CRLF) و فایل‌های باینری
+
+### Changed
+- همگام‌سازی خودکار نسخه در `VERSION`، `src/AssemblyInfo.cs`، `plugin/plugin.json`، `plugin/mcp_server.js` (`SERVER_INFO.version` و `appInfo.version`) و `installer/AntigravitySwitcher.iss` از طریق `scripts/build.ps1`
+- بومی‌سازی کامل تمام پیام‌های خطای باقیمانده (از جمله `ProfileStore`، `CredentialVault`، `Launcher`، `PluginInstaller`، `ProcessGuard`، `ShortcutHelper`، `QuotaService`، `Program` و `Theme.GetModeLabel`) بر پایهٔ `I18n`
+- چرخش خودکار `switch.log` در سقف `256 KB` به `switch.log.old` در هم برنامهٔ دسکتاپ و هم `mcp_server.js`
+- افزودن `EventWaitHandle` (`Local\AntigravitySwitcher.ShowWindow`) برای بیدار کردن و نمایش پنجرهٔ موجود هنگام اجرای مجدد فایل `.exe` از حالت System Tray
+- افزودن `README.en.md` به فایل نصبی Inno Setup و یادداشت توضیحی دربارهٔ اجرای `[UninstallRun]` فقط در حذف کامل (نه ارتقا)
+- حذف فایل نمونهٔ استفاده‌نشدهٔ `plugin/mcp_config.json` (این فایل هنگام نصب به‌صورت پویا ساخته می‌شود)
+
+### Fixed
+- رفع نشت handle گرافیکی (GDI) در `Theme.LoadAppIcon()` (`DestroyIcon` و `Dispose`) و فونت‌ها در `ModernDialog` و آزادسازی صحیح منابع در `MainForm.OnFormClosing` و تعویض `_trayMenu`
+- قفل هم‌زمانی (`_syncRoot`) و تلاش مجدد در `ProfileStore.SaveAtomic`، همچنین قفل‌سنجی/retry در `updateLanguageSetting` و دریافت `stdout`/`stderr` در `runSyncAll` داخل `mcp_server.js`
+- انتقال نوشتن `capture.Quota` و `SaveAtomic` به رشتهٔ رابط کاربری (`BeginInvoke`) در `SyncAllProfilesAsync`
+- جلوگیری از حذف پروفایل فعال هم در منطق `ProfileStore.RemoveProfileFromList` و هم در منوی کارت (`MainForm`)
+- دقیق‌تر کردن بررسی مسیر حذف در `PluginInstaller.Uninstall()` (مقایسهٔ دقیق `string.Equals` به‌جای `EndsWith`)
+- افزودن `taskkill.exe /T /F /PID` هنگام timeout در `QuotaService.RunProcess` و اصلاح `PrettyPrintJson` برای فشرده نگه داشتن `{}` و `[]` خالی
+
 ## [1.12.0] - 2026-12-20
 
 ### Added

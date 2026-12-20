@@ -190,7 +190,10 @@ namespace AntigravitySwitcher
 
             if (!allowForceKill)
             {
-                errorMessage = "برنامهٔ Antigravity هنوز در حال اجرا است. لطفاً آن را به‌صورت کامل ببندید و دوباره تلاش کنید.";
+                errorMessage = I18n.T(
+                    "برنامهٔ Antigravity هنوز در حال اجرا است. لطفاً آن را به‌صورت کامل ببندید و دوباره تلاش کنید.",
+                    "Antigravity is still running. Please close it completely and try again."
+                );
                 return false;
             }
 
@@ -215,7 +218,10 @@ namespace AntigravitySwitcher
                 Thread.Sleep(200);
             }
 
-            errorMessage = "بعضی از پردازه‌های Antigravity بسته نشدند. لطفاً از Task Manager بررسی کنید.";
+            errorMessage = I18n.T(
+                "بعضی از پردازه‌های Antigravity بسته نشدند. لطفاً از Task Manager بررسی کنید.",
+                "Some Antigravity processes did not exit. Please check Task Manager."
+            );
             return false;
         }
 

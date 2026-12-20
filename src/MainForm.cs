@@ -116,6 +116,10 @@ namespace AntigravitySwitcher
         private readonly HashSet<string> _syncingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private bool _isSyncAllRunning;
         private bool _allowExit;
+        private readonly PictureBox _logoBox;
+        private readonly Icon _appIcon;
+        private readonly System.Threading.EventWaitHandle _showWindowEvent;
+        private System.Threading.RegisteredWaitHandle _showWindowWaitHandle;
 
         public MainForm(ProfileStore store, SwitcherConfig config, string startupWarning, bool startInTray)
         {
@@ -140,7 +144,30 @@ namespace AntigravitySwitcher
             Load += (s, e) => Theme.ApplyDarkTitleBar(this);
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
 
-            Icon = Theme.LoadAppIcon();
+            _appIcon = Theme.LoadAppIcon();
+            Icon = _appIcon;
+
+            // Register SingleInstance wake-up event so relaunching the exe restores the tray window
+            bool eventCreated;
+            _showWindowEvent = new System.Threading.EventWaitHandle(
+                false,
+                System.Threading.EventResetMode.AutoReset,
+                Program.ShowWindowEventName,
+                out eventCreated
+            );
+            _showWindowWaitHandle = System.Threading.ThreadPool.RegisterWaitForSingleObject(
+                _showWindowEvent,
+                (state, timedOut) =>
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        try { BeginInvoke(new Action(RestoreFromTray)); } catch { }
+                    }
+                },
+                null,
+                -1,
+                false
+            );
 
             // 1. Modern Header Bar (no process status pill; Theme select box pinned far-right!)
             _header = new Panel
@@ -158,7 +185,7 @@ namespace AntigravitySwitcher
                 }
             };
 
-            var logoBox = new PictureBox
+            _logoBox = new PictureBox
             {
                 Image = Theme.CreateAppEmblem(84),
                 Size = new Size(44, 44),
@@ -241,7 +268,7 @@ namespace AntigravitySwitcher
 
             _header.Controls.AddRange(new Control[]
             {
-                logoBox, _titleLabel, _versionBadge, _subtitleLabel, _themeSelect, _langSelect, _btnPrivacy
+                _logoBox, _titleLabel, _versionBadge, _subtitleLabel, _themeSelect, _langSelect, _btnPrivacy
             });
 
             Action layoutHeader = () =>
@@ -510,14 +537,9 @@ namespace AntigravitySwitcher
             int reserve = needsVScroll ? (SystemInformation.VerticalScrollBarWidth + 4) : 2;
             int availW = Math.Max(280, _cardsHost.Width - reserve);
 
-            int y = 4 - _cardsHost.VerticalScroll.Value;
-            int idx = 0;
-            int topStart = 4;
             _cardsHost.SuspendLayout();
             try
             {
-                // Keep WinForms AutoScroll coordinates consistent (do not manually subtract scroll value inside Bounds if AutoScroll is active)
-                y = topStart - _cardsHost.VerticalScroll.Value;
                 int docY = 4;
                 foreach (Control c in _cardsHost.Controls)
                 {
@@ -526,7 +548,6 @@ namespace AntigravitySwitcher
                     int drawY = docY + _cardsHost.AutoScrollPosition.Y;
                     card.SetBounds(0, drawY, availW, card.Height);
                     docY += card.Height + 10;
-                    idx++;
                 }
                 _cardsHost.AutoScrollMinSize = new Size(0, docY);
             }
@@ -717,8 +738,10 @@ namespace AntigravitySwitcher
                 _kpiActive.BackColor = Theme.BgWindow;
                 _kpiQuota.BackColor = Theme.BgWindow;
 
+                ContextMenuStrip oldTrayMenu = _trayMenu;
                 _trayMenu = Theme.CreateDarkMenu();
                 _trayIcon.ContextMenuStrip = _trayMenu;
+                if (oldTrayMenu != null) oldTrayMenu.Dispose();
 
                 LayoutSectionBar();
                 LayoutKpiCards();
@@ -924,7 +947,7 @@ namespace AntigravitySwitcher
             };
             menu.Items.Add(openDir);
 
-            if (!p.IsDefaultSystemProfile)
+            if (!p.IsDefaultSystemProfile && !isActive)
             {
                 menu.Items.Add(new ToolStripSeparator());
                 var delItem = new ToolStripMenuItem(I18n.T("حذف از لیست", "Remove from List"));
@@ -1138,14 +1161,11 @@ namespace AntigravitySwitcher
                     }
                     catch { }
 
+                    // Snapshot target IDs only; never mutate shared _config on ThreadPool thread
                     string err;
                     QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(_store, _config, capture, out err);
-                    if (snap != null)
-                    {
-                        capture.Quota = snap;
-                        try { _store.SaveAtomic(_config); } catch { }
-                        okCount++;
-                    }
+                    bool succeeded = (snap != null);
+                    if (succeeded) okCount++;
                     else
                     {
                         skipCount++;
@@ -1161,6 +1181,11 @@ namespace AntigravitySwitcher
                         BeginInvoke(new Action(() =>
                         {
                             _syncingIds.Remove(capture.Id);
+                            if (succeeded)
+                            {
+                                capture.Quota = snap;
+                                try { _store.SaveAtomic(_config); } catch { }
+                            }
                             RefreshProfilesUi(true);
                         }));
                     }
@@ -1419,7 +1444,28 @@ namespace AntigravitySwitcher
             }
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
             _statusTimer.Stop();
-            _trayIcon.Visible = false;
+            _statusTimer.Dispose();
+            if (_showWindowWaitHandle != null)
+            {
+                try { _showWindowWaitHandle.Unregister(null); } catch { }
+                _showWindowWaitHandle = null;
+            }
+            if (_showWindowEvent != null)
+            {
+                try { _showWindowEvent.Dispose(); } catch { }
+            }
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+            }
+            if (_trayMenu != null) _trayMenu.Dispose();
+            if (_logoBox != null && _logoBox.Image != null)
+            {
+                _logoBox.Image.Dispose();
+                _logoBox.Image = null;
+            }
+            if (_appIcon != null) _appIcon.Dispose();
             base.OnFormClosing(e);
         }
     }

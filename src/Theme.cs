@@ -183,12 +183,7 @@ namespace AntigravitySwitcher
 
         public static string GetModeLabel(string mode)
         {
-            switch (NormalizeMode(mode))
-            {
-                case "light": return "تم: روشن";
-                case "system": return "تم: سیستم";
-                default: return "تم: تاریک";
-            }
+            return I18n.T("تم: ", "Theme: ") + I18n.ThemeModeLabel(mode);
         }
 
         private static bool _fontsInitialized;
@@ -496,6 +491,9 @@ namespace AntigravitySwitcher
             return bmp;
         }
 
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
         public static Icon LoadAppIcon()
         {
             try
@@ -508,12 +506,25 @@ namespace AntigravitySwitcher
             }
             try
             {
-                Bitmap emblem = CreateAppEmblem(64);
-                return Icon.FromHandle(emblem.GetHicon());
+                using (Bitmap emblem = CreateAppEmblem(64))
+                {
+                    IntPtr hIcon = emblem.GetHicon();
+                    try
+                    {
+                        using (Icon temp = Icon.FromHandle(hIcon))
+                        {
+                            return (Icon)temp.Clone();
+                        }
+                    }
+                    finally
+                    {
+                        DestroyIcon(hIcon);
+                    }
+                }
             }
             catch
             {
-                return SystemIcons.Application;
+                return (Icon)SystemIcons.Application.Clone();
             }
         }
 

@@ -7,8 +7,9 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 
 const APP_URI = 'ui://account-switcher/launcher.html';
-const SERVER_INFO = { name: 'account-switcher', version: '1.1.0' };
+const SERVER_INFO = { name: 'account-switcher', version: '1.13.0' };
 const PROTOCOL_VERSION = '2025-03-26';
+const MAX_LOG_BYTES = 256 * 1024;
 
 function readLauncherConfig() {
   const cfgPath = path.join(__dirname, 'launcher-config.json');
@@ -101,8 +102,16 @@ function logSwitchEvent(msg) {
     const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
     const dir = path.join(localAppData, 'AntigravitySwitcher');
     fs.mkdirSync(dir, { recursive: true });
+    const logPath = path.join(dir, 'switch.log');
+    try {
+      if (fs.existsSync(logPath) && fs.statSync(logPath).size >= MAX_LOG_BYTES) {
+        const oldPath = logPath + '.old';
+        if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+        fs.renameSync(logPath, oldPath);
+      }
+    } catch {}
     const line = `${new Date().toISOString()} [mcp] ${msg}\n`;
-    fs.appendFileSync(path.join(dir, 'switch.log'), line, 'utf8');
+    fs.appendFileSync(logPath, line, 'utf8');
   } catch {}
 }
 
@@ -162,36 +171,104 @@ function runSyncAll() {
     }
     const child = spawn(exe, ['--sync-all'], {
       cwd: path.dirname(exe),
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    const appendCapped = (cur, chunk) => {
+      const next = cur + chunk.toString('utf8');
+      return next.length > 8192 ? next.slice(next.length - 8192) : next;
+    };
+    if (child.stdout) child.stdout.on('data', (d) => { stdoutBuf = appendCapped(stdoutBuf, d); });
+    if (child.stderr) child.stderr.on('data', (d) => { stderrBuf = appendCapped(stderrBuf, d); });
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
     const timer = setTimeout(() => {
       try { child.kill(); } catch {}
-      resolve({ ok: false, error: 'Sync timed out' });
+      finish({ ok: false, error: 'Sync timed out', summary: readAccountsSummary() });
     }, 60000);
-    child.on('exit', (code) => {
-      clearTimeout(timer);
-      resolve({ ok: code === 0, summary: readAccountsSummary() });
+
+    child.on('close', (code) => {
+      const summary = readAccountsSummary();
+      const lines = (stdoutBuf || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const skipDetails = lines
+        .filter((l) => l.startsWith('SKIP\t') || l.startsWith('ERROR'))
+        .map((l) => l.replace(/^SKIP\t([^\t]+)\t?/, '$1: ').replace(/^ERROR:?\s*/, ''));
+      if (code === 0) {
+        finish({ ok: true, warning: skipDetails.join(' | '), summary });
+      } else {
+        const errText = skipDetails.join(' | ') || stderrBuf.trim() || `Sync failed (exit code ${code})`;
+        logSwitchEvent(`runSyncAll FAILED exit=${code}`);
+        finish({ ok: false, error: errText, summary });
+      }
     });
     child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({ ok: false, error: String(err && err.message || err) });
+      finish({ ok: false, error: String(err && err.message || err), summary: readAccountsSummary() });
     });
   });
+}
+
+function sleepSync(ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    // Brief bounded backoff while waiting on a transient Windows file lock
+  }
+}
+
+function waitForSwitcherLockIfPresent(lockPath, maxWaitMs) {
+  if (!fs.existsSync(lockPath)) return true;
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    try {
+      const fd = fs.openSync(lockPath, 'r+');
+      fs.closeSync(fd);
+      return true;
+    } catch (err) {
+      const code = err && err.code;
+      if (code === 'ENOENT') return true;
+      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') return true;
+      sleepSync(60);
+    }
+  }
+  return false;
 }
 
 function updateLanguageSetting(lang) {
   const normalized = String(lang || '').toLowerCase() === 'fa' ? 'fa' : 'en';
   const p = getProfilesJsonPath();
   if (!fs.existsSync(p)) return readAccountsSummary();
+  const lockPath = path.join(path.dirname(p), 'switcher.agylock');
+  const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
   try {
+    waitForSwitcherLockIfPresent(lockPath, 1200);
     const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
     raw.Language = normalized;
-    const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), 'utf8');
-    fs.renameSync(tmp, p);
+
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      try {
+        fs.renameSync(tmp, p);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const code = err && err.code;
+        if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') break;
+        sleepSync(60 * attempt);
+      }
+    }
+    if (lastErr) throw lastErr;
   } catch {
-    // Keep safe defaults
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
   }
   return readAccountsSummary();
 }
@@ -415,8 +492,13 @@ function buildLauncherHtml() {
     try {
       const res = await callTool('app_sync_all', {});
       if (res && res.structuredContent) render(res.structuredContent);
-      setStatus(lang === 'en' ? 'Updated.' : 'به‌روزرسانی شد.');
-      setTimeout(() => setStatus(''), 2000);
+      const msgText = (res && res.content && res.content[0] && res.content[0].text) ? res.content[0].text : '';
+      if (res && res.isError) {
+        setStatus(msgText || (lang === 'en' ? 'Sync failed.' : 'همگام‌سازی ناموفق بود.'));
+      } else {
+        setStatus(lang === 'en' ? 'Updated.' : 'به‌روزرسانی شد.');
+        setTimeout(() => setStatus(''), 2000);
+      }
     } catch (e) {
       setStatus(String(e && e.message || e));
     } finally {
@@ -427,7 +509,7 @@ function buildLauncherHtml() {
   (async () => {
     try {
       await sendRpc('ui/initialize', {
-        appInfo: { name: 'account-switcher', version: '1.0.0' },
+        appInfo: { name: 'account-switcher', version: '${SERVER_INFO.version}' },
         appCapabilities: {},
         protocolVersion: '2026-01-26'
       });
@@ -650,11 +732,15 @@ async function handleRequest(req) {
       if (name === 'app_sync_all') {
         const r = await runSyncAll();
         const summary = r.summary || readAccountsSummary();
+        const text = r.ok
+          ? (r.warning ? formatTextSummary(summary) + '\n\nSkipped: ' + r.warning : formatTextSummary(summary))
+          : (r.error || 'Sync failed');
         send({
           jsonrpc: '2.0',
           id,
           result: {
-            content: [{ type: 'text', text: r.ok ? formatTextSummary(summary) : (r.error || 'Sync failed') }],
+            isError: !r.ok,
+            content: [{ type: 'text', text }],
             structuredContent: summary,
           },
         });

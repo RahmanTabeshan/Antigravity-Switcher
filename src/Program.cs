@@ -15,6 +15,9 @@ namespace AntigravitySwitcher
             return ver.Major + "." + ver.Minor + "." + ver.Build;
         }
 
+        public const string ShowWindowEventName = "Local\\AntigravitySwitcher.ShowWindow";
+        private const long MaxLogBytes = 256 * 1024;
+
         public static void LogStep(string step)
         {
             try
@@ -22,6 +25,12 @@ namespace AntigravitySwitcher
                 string dir = ProfileStore.GetDefaultRootDir();
                 Directory.CreateDirectory(dir);
                 string logPath = Path.Combine(dir, "switch.log");
+                if (File.Exists(logPath) && new FileInfo(logPath).Length >= MaxLogBytes)
+                {
+                    string oldPath = logPath + ".old";
+                    if (File.Exists(oldPath)) File.Delete(oldPath);
+                    File.Move(logPath, oldPath);
+                }
                 string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " [pid=" + System.Diagnostics.Process.GetCurrentProcess().Id + "] " + step + Environment.NewLine;
                 File.AppendAllText(logPath, line, System.Text.Encoding.UTF8);
             }
@@ -192,6 +201,19 @@ namespace AntigravitySwitcher
             {
                 if (!createdNew)
                 {
+                    // Signal existing instance (even if hidden in System Tray) to restore its window
+                    try
+                    {
+                        using (var showEvent = EventWaitHandle.OpenExisting(ShowWindowEventName))
+                        {
+                            showEvent.Set();
+                            return 0;
+                        }
+                    }
+                    catch
+                    {
+                    }
+
                     ModernDialog.ShowInfo(
                         null,
                         "Antigravity Switcher",
@@ -336,6 +358,10 @@ namespace AntigravitySwitcher
                         {
                             CredentialVault.SaveVaultAtomic(outgoingVaultDir, liveSnapshot);
                         }
+                        else
+                        {
+                            LogStep("Outgoing liveSnapshot empty; keeping prior vault unchanged");
+                        }
 
                         // 3. Load target profile's encrypted vault (null => fresh profile, needs sign-in)
                         bool recovered;
@@ -368,7 +394,10 @@ namespace AntigravitySwitcher
                     config.ActiveProfileId = previousActiveId;
                     target.LastUsedAt = previousLastUsed;
                     try { store.SaveAtomic(config); } catch { store.RollbackFromBackup(); }
-                    errorMessage = "اجرای پروفایل «" + target.Name + "» ناموفق بود و وضعیت قبلی بازیابی شد:\n" + ex.Message;
+                    errorMessage = I18n.T(
+                        "اجرای پروفایل «" + target.DisplayName + "» ناموفق بود و وضعیت قبلی بازیابی شد:\n",
+                        "Failed to launch profile \"" + target.DisplayName + "\". Previous state was restored:\n"
+                    ) + ex.Message;
                     return false;
                 }
                 finally

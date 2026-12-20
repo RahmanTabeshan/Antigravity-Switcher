@@ -14,6 +14,7 @@ namespace AntigravitySwitcher
         private readonly string _configPath;
         private readonly string _backupPath;
         private readonly string _lockPath;
+        private readonly object _syncRoot = new object();
         private readonly JavaScriptSerializer _serializer;
 
         public string RootDir { get { return _rootDir; } }
@@ -78,7 +79,10 @@ namespace AntigravitySwitcher
                     SwitcherConfig recovered = TryLoadFile(_backupPath);
                     if (recovered != null)
                     {
-                        warningMessage = "فایل تنظیمات اصلی پیدا نشد و از نسخهٔ پشتیبان بازیابی شد.";
+                        warningMessage = I18n.T(
+                            "فایل تنظیمات اصلی پیدا نشد و از نسخهٔ پشتیبان بازیابی شد.",
+                            "Main config file was missing and has been restored from backup."
+                        );
                         SaveAtomic(recovered);
                         return Normalize(recovered);
                     }
@@ -94,14 +98,20 @@ namespace AntigravitySwitcher
                 SwitcherConfig recovered = TryLoadFile(_backupPath);
                 if (recovered != null)
                 {
-                    warningMessage = "فایل تنظیمات آسیب دیده بود و از آخرین نسخهٔ پشتیبان بازیابی شد.";
+                    warningMessage = I18n.T(
+                        "فایل تنظیمات آسیب دیده بود و از آخرین نسخهٔ پشتیبان بازیابی شد.",
+                        "Config file was corrupted and has been restored from the latest backup."
+                    );
                     SaveAtomic(recovered);
                     return Normalize(recovered);
                 }
 
                 string corruptCopy = _configPath + ".corrupt." + DateTime.Now.ToString("yyyyMMdd-HHmmss");
                 try { File.Copy(_configPath, corruptCopy, true); } catch { }
-                warningMessage = "فایل تنظیمات قابل خواندن نبود و یک تنظیمات پیش‌فرض جدید ساخته شد.";
+                warningMessage = I18n.T(
+                    "فایل تنظیمات قابل خواندن نبود و یک تنظیمات پیش‌فرض جدید ساخته شد.",
+                    "Config file could not be read and a fresh default configuration was created."
+                );
                 SwitcherConfig fresh = CreateDefaultConfig();
                 SaveAtomic(fresh);
                 return fresh;
@@ -118,24 +128,27 @@ namespace AntigravitySwitcher
         public bool RefreshAccountEmails(SwitcherConfig config)
         {
             if (config == null || config.Profiles == null) return false;
-            bool changed = false;
-
-            foreach (ProfileItem p in config.Profiles)
+            lock (_syncRoot)
             {
-                if (p == null) continue;
-                string email = ReadLastLoginUsername(GetProfileDataDir(p));
-                if (!string.IsNullOrWhiteSpace(email) && !string.Equals(p.AccountEmail, email, StringComparison.Ordinal))
+                bool changed = false;
+
+                foreach (ProfileItem p in config.Profiles)
                 {
-                    p.AccountEmail = email;
-                    changed = true;
+                    if (p == null) continue;
+                    string email = ReadLastLoginUsername(GetProfileDataDir(p));
+                    if (!string.IsNullOrWhiteSpace(email) && !string.Equals(p.AccountEmail, email, StringComparison.Ordinal))
+                    {
+                        p.AccountEmail = email;
+                        changed = true;
+                    }
                 }
-            }
 
-            if (changed)
-            {
-                try { SaveAtomic(config); } catch { }
+                if (changed)
+                {
+                    try { SaveAtomic(config); } catch { }
+                }
+                return changed;
             }
-            return changed;
         }
 
         private string ReadLastLoginUsername(string profileDataDir)
@@ -187,37 +200,54 @@ namespace AntigravitySwitcher
         public void SaveAtomic(SwitcherConfig config)
         {
             if (config == null) throw new ArgumentNullException("config");
-            EnsureDirectories();
-            config = Normalize(config);
-
-            string json = PrettyPrintJson(_serializer.Serialize(config));
-            string tempPath = _configPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-
-            try
+            lock (_syncRoot)
             {
-                using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                using (var sw = new StreamWriter(fs, new UTF8Encoding(false)))
-                {
-                    sw.Write(json);
-                    sw.Flush();
-                    fs.Flush(true);
-                }
+                EnsureDirectories();
+                config = Normalize(config);
 
-                if (File.Exists(_configPath))
+                string json = PrettyPrintJson(_serializer.Serialize(config));
+                string tempPath = _configPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+
+                try
                 {
-                    // Atomic replace with backup on Windows NTFS
-                    File.Replace(tempPath, _configPath, _backupPath, true);
+                    using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    using (var sw = new StreamWriter(fs, new UTF8Encoding(false)))
+                    {
+                        sw.Write(json);
+                        sw.Flush();
+                        fs.Flush(true);
+                    }
+
+                    // Retry briefly in case another process (e.g. plugin) briefly holds the file open
+                    int attempts = 0;
+                    while (true)
+                    {
+                        try
+                        {
+                            if (File.Exists(_configPath))
+                            {
+                                File.Replace(tempPath, _configPath, _backupPath, true);
+                            }
+                            else
+                            {
+                                File.Move(tempPath, _configPath);
+                                File.Copy(_configPath, _backupPath, true);
+                            }
+                            break;
+                        }
+                        catch (IOException)
+                        {
+                            attempts++;
+                            if (attempts >= 5) throw;
+                            System.Threading.Thread.Sleep(60 * attempts);
+                        }
+                    }
                 }
-                else
+                catch
                 {
-                    File.Move(tempPath, _configPath);
-                    File.Copy(_configPath, _backupPath, true);
+                    TryDeleteFile(tempPath);
+                    throw;
                 }
-            }
-            catch
-            {
-                TryDeleteFile(tempPath);
-                throw;
             }
         }
 
@@ -247,111 +277,119 @@ namespace AntigravitySwitcher
             }
         }
 
-        private static readonly string[] AutoColors = new string[]
-        {
-            "#2563EB", "#16A34A", "#7C3AED", "#EA580C", "#0891B2", "#DC2626", "#475569"
-        };
-
         public ProfileItem AddBlankProfile(SwitcherConfig config)
         {
-            int nextNum = config.Profiles.Count + 1;
-            string uniqueId = "account-" + nextNum;
-            while (FindById(config, uniqueId) != null)
+            lock (_syncRoot)
             {
-                nextNum++;
-                uniqueId = "account-" + nextNum;
+                int nextNum = config.Profiles.Count + 1;
+                string uniqueId = "account-" + nextNum;
+                while (FindById(config, uniqueId) != null)
+                {
+                    nextNum++;
+                    uniqueId = "account-" + nextNum;
+                }
+
+                string color = Theme.PaletteHexes[(config.Profiles.Count) % Theme.PaletteHexes.Length];
+                var item = new ProfileItem
+                {
+                    Id = uniqueId,
+                    Name = I18n.T("اکانت جدید #" + nextNum, "New Account #" + nextNum),
+                    AccountEmail = "",
+                    Description = "",
+                    ColorHex = color,
+                    IsDefaultSystemProfile = false,
+                    CreatedAt = DateTime.UtcNow.ToString("o"),
+                    LastUsedAt = ""
+                };
+
+                string dir = GetProfileDataDir(item);
+                Directory.CreateDirectory(dir);
+
+                config.Profiles.Add(item);
+                SaveAtomic(config);
+                return item;
             }
-
-            string color = AutoColors[(config.Profiles.Count) % AutoColors.Length];
-            var item = new ProfileItem
-            {
-                Id = uniqueId,
-                Name = "اکانت جدید #" + nextNum,
-                AccountEmail = "",
-                Description = "",
-                ColorHex = color,
-                IsDefaultSystemProfile = false,
-                CreatedAt = DateTime.UtcNow.ToString("o"),
-                LastUsedAt = ""
-            };
-
-            string dir = GetProfileDataDir(item);
-            Directory.CreateDirectory(dir);
-
-            config.Profiles.Add(item);
-            SaveAtomic(config);
-            return item;
         }
 
         public ProfileItem AddProfile(SwitcherConfig config, string name, string description, string colorHex)
         {
             if (string.IsNullOrWhiteSpace(name))
-                throw new ArgumentException("نام اکانت نمی‌تواند خالی باشد.");
+                throw new ArgumentException(I18n.T("نام اکانت نمی‌تواند خالی باشد.", "Account name cannot be empty."));
 
-            string baseId = GenerateProfileId(name);
-            string uniqueId = baseId;
-            int counter = 2;
-            while (FindById(config, uniqueId) != null)
+            lock (_syncRoot)
             {
-                uniqueId = baseId + "-" + counter;
-                counter++;
+                string baseId = GenerateProfileId(name);
+                string uniqueId = baseId;
+                int counter = 2;
+                while (FindById(config, uniqueId) != null)
+                {
+                    uniqueId = baseId + "-" + counter;
+                    counter++;
+                }
+
+                var item = new ProfileItem
+                {
+                    Id = uniqueId,
+                    Name = name.Trim(),
+                    Description = (description ?? "").Trim(),
+                    ColorHex = IsValidHexColor(colorHex) ? colorHex.Trim() : "#2563EB",
+                    IsDefaultSystemProfile = false,
+                    CreatedAt = DateTime.UtcNow.ToString("o"),
+                    LastUsedAt = ""
+                };
+
+                string dir = GetProfileDataDir(item);
+                Directory.CreateDirectory(dir);
+
+                config.Profiles.Add(item);
+                SaveAtomic(config);
+                return item;
             }
-
-            var item = new ProfileItem
-            {
-                Id = uniqueId,
-                Name = name.Trim(),
-                Description = (description ?? "").Trim(),
-                ColorHex = IsValidHexColor(colorHex) ? colorHex.Trim() : "#2563EB",
-                IsDefaultSystemProfile = false,
-                CreatedAt = DateTime.UtcNow.ToString("o"),
-                LastUsedAt = ""
-            };
-
-            string dir = GetProfileDataDir(item);
-            Directory.CreateDirectory(dir);
-
-            config.Profiles.Add(item);
-            SaveAtomic(config);
-            return item;
         }
 
         public void UpdateProfile(SwitcherConfig config, string id, string name, string description, string colorHex)
         {
-            ProfileItem item = FindById(config, id);
-            if (item == null) throw new InvalidOperationException("پروفایل پیدا نشد.");
-            if (!string.IsNullOrWhiteSpace(name))
+            lock (_syncRoot)
             {
-                item.Name = name.Trim();
+                ProfileItem item = FindById(config, id);
+                if (item == null) throw new InvalidOperationException(I18n.T("پروفایل پیدا نشد.", "Profile not found."));
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    item.Name = name.Trim();
+                }
+                item.Description = (description ?? "").Trim();
+                if (IsValidHexColor(colorHex)) item.ColorHex = colorHex.Trim();
+                SaveAtomic(config);
             }
-            item.Description = (description ?? "").Trim();
-            if (IsValidHexColor(colorHex)) item.ColorHex = colorHex.Trim();
-            SaveAtomic(config);
         }
 
         public void RemoveProfileFromList(SwitcherConfig config, string id, bool deleteFolder)
         {
-            ProfileItem item = FindById(config, id);
-            if (item == null) throw new InvalidOperationException("پروفایل پیدا نشد.");
-            if (item.IsDefaultSystemProfile)
-                throw new InvalidOperationException("پروفایل پیش‌فرض سیستم را نمی‌توان حذف کرد.");
-
-            string dir = GetProfileDataDir(item);
-            config.Profiles.Remove(item);
-            if (string.Equals(config.ActiveProfileId, item.Id, StringComparison.OrdinalIgnoreCase))
+            lock (_syncRoot)
             {
-                config.ActiveProfileId = config.Profiles.Count > 0 ? config.Profiles[0].Id : "default";
-            }
-            SaveAtomic(config);
+                ProfileItem item = FindById(config, id);
+                if (item == null) throw new InvalidOperationException(I18n.T("پروفایل پیدا نشد.", "Profile not found."));
+                if (item.IsDefaultSystemProfile)
+                    throw new InvalidOperationException(I18n.T("پروفایل پیش‌فرض سیستم را نمی‌توان حذف کرد.", "The default system profile cannot be removed."));
+                if (string.Equals(config.ActiveProfileId, item.Id, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException(I18n.T(
+                        "برای جلوگیری از تداخل نشست، ابتدا به اکانت دیگری سوییچ کنید و سپس این پروفایل را حذف نمایید.",
+                        "To avoid session mismatch, switch to another account first before removing this profile."
+                    ));
 
-            if (deleteFolder && Directory.Exists(dir))
-            {
-                // Safety check: only delete directories strictly inside _profilesDir
-                string fullDir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar);
-                string fullRoot = Path.GetFullPath(_profilesDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                if (fullDir.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+                string dir = GetProfileDataDir(item);
+                config.Profiles.Remove(item);
+                SaveAtomic(config);
+
+                if (deleteFolder && Directory.Exists(dir))
                 {
-                    Directory.Delete(fullDir, true);
+                    // Safety check: only delete directories strictly inside _profilesDir
+                    string fullDir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar);
+                    string fullRoot = Path.GetFullPath(_profilesDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                    if (fullDir.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Directory.Delete(fullDir, true);
+                    }
                 }
             }
         }
@@ -382,7 +420,7 @@ namespace AntigravitySwitcher
         public static string SanitizeProfileId(string id)
         {
             string clean = Regex.Replace((id ?? "").Trim().ToLowerInvariant(), @"[^a-z0-9\-_]", "");
-            if (string.IsNullOrEmpty(clean)) throw new ArgumentException("شناسهٔ پروفایل نامعتبر است.");
+            if (string.IsNullOrEmpty(clean)) throw new ArgumentException(I18n.T("شناسهٔ پروفایل نامعتبر است.", "Invalid profile ID."));
             return clean;
         }
 
@@ -405,8 +443,8 @@ namespace AntigravitySwitcher
                     new ProfileItem
                     {
                         Id = "default",
-                        Name = "اکانت فعلی (پیش‌فرض)",
-                        Description = "پروفایل اصلی Antigravity در AppData\\Roaming\\Antigravity",
+                        Name = I18n.T("اکانت فعلی (پیش‌فرض)", "Default Account"),
+                        Description = I18n.T("پروفایل اصلی Antigravity در AppData\\Roaming\\Antigravity", "Default Antigravity profile in AppData\\Roaming\\Antigravity"),
                         ColorHex = "#2563EB",
                         IsDefaultSystemProfile = true,
                         CreatedAt = DateTime.UtcNow.ToString("o"),
@@ -452,15 +490,16 @@ namespace AntigravitySwitcher
             }
         }
 
-        private static string PrettyPrintJson(string json)
+        public static string PrettyPrintJson(string json)
         {
             var sb = new StringBuilder();
             bool inString = false;
             bool escaped = false;
             int indent = 0;
 
-            foreach (char ch in json)
+            for (int i = 0; i < json.Length; i++)
             {
+                char ch = json[i];
                 if (escaped)
                 {
                     sb.Append(ch);
@@ -489,11 +528,24 @@ namespace AntigravitySwitcher
                 {
                     case '{':
                     case '[':
-                        sb.Append(ch);
-                        sb.AppendLine();
-                        indent++;
-                        sb.Append(' ', indent * 2);
-                        break;
+                        {
+                            char closeChar = ch == '{' ? '}' : ']';
+                            int next = i + 1;
+                            while (next < json.Length && char.IsWhiteSpace(json[next])) next++;
+                            if (next < json.Length && json[next] == closeChar)
+                            {
+                                sb.Append(ch).Append(closeChar);
+                                i = next;
+                            }
+                            else
+                            {
+                                sb.Append(ch);
+                                sb.AppendLine();
+                                indent++;
+                                sb.Append(' ', indent * 2);
+                            }
+                            break;
+                        }
                     case '}':
                     case ']':
                         sb.AppendLine();
