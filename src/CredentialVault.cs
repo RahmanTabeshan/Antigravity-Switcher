@@ -71,6 +71,10 @@ namespace AntigravitySwitcher
                 foreach (CredentialEntry entry in entries)
                 {
                     if (entry == null || string.IsNullOrWhiteSpace(entry.TargetName)) continue;
+                    if (!IsManagedTarget(entry.TargetName))
+                    {
+                        throw new InvalidOperationException("Refusing to write unmanaged credential target.");
+                    }
                     WriteGenericCredential(entry);
                     present.Add(entry.TargetName);
                 }
@@ -211,20 +215,34 @@ namespace AntigravitySwitcher
             using (var ms = new MemoryStream())
             using (var bw = new BinaryWriter(ms, Encoding.UTF8))
             {
-                bw.Write(VaultMagic);
-                bw.Write((int)1); // schema version
-                bw.Write(entries.Count);
-                foreach (CredentialEntry e in entries)
+                try
                 {
-                    bw.Write(e.TargetName ?? "");
-                    bw.Write(e.UserName ?? "");
-                    bw.Write(e.Persist);
-                    byte[] blob = e.Blob ?? new byte[0];
-                    bw.Write(blob.Length);
-                    if (blob.Length > 0) bw.Write(blob);
+                    bw.Write(VaultMagic);
+                    bw.Write((int)1); // schema version
+                    bw.Write(entries.Count);
+                    foreach (CredentialEntry e in entries)
+                    {
+                        bw.Write(e.TargetName ?? "");
+                        bw.Write(e.UserName ?? "");
+                        bw.Write(e.Persist);
+                        byte[] blob = e.Blob ?? new byte[0];
+                        bw.Write(blob.Length);
+                        if (blob.Length > 0) bw.Write(blob);
+                    }
+                    bw.Flush();
+                    return ms.ToArray();
                 }
-                bw.Flush();
-                return ms.ToArray();
+                finally
+                {
+                    try
+                    {
+                        byte[] backing = ms.GetBuffer();
+                        Array.Clear(backing, 0, backing.Length);
+                    }
+                    catch
+                    {
+                    }
+                }
             }
         }
 
@@ -378,8 +396,15 @@ namespace AntigravitySwitcher
 
         private static void DeleteGenericCredential(string targetName)
         {
-            // Ignore ERROR_NOT_FOUND (1168)
-            CredDeleteW(targetName, CRED_TYPE_GENERIC, 0);
+            const int ERROR_NOT_FOUND = 1168;
+            if (!CredDeleteW(targetName, CRED_TYPE_GENERIC, 0))
+            {
+                int err = Marshal.GetLastWin32Error();
+                if (err != ERROR_NOT_FOUND)
+                {
+                    throw new System.ComponentModel.Win32Exception(err, "CredDeleteW failed for target " + targetName);
+                }
+            }
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

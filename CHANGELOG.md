@@ -3,6 +3,21 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.15.0] - 2026-12-21
+
+### Fixed
+- محافظت `try/catch/finally` روی workerهای غیرمسدودکنندهٔ `SwitchToProfileAsync`، `SyncSingleProfileAsync` و `SyncAllProfilesAsync` در `MainForm.cs` تا `_isSwitchRunning`، `_isSyncAllRunning` و `_syncingIds` هیچ‌گاه روی حالت قفل باقی نمانند
+- جلوگیری از اجرای هم‌زمان `Sync` / `Sync All` در حین سوییچ اکانت در `MainForm.cs`
+- انتقال `SanitizeProfileId` به داخل بلوک `try` و بررسی/لاگ واقعی نتیجهٔ rollback در `Program.PerformSwitch` (نمایش پیام صادقانه در صورت شکست بازیابی)
+- رفع نشت مداوم `ToolStripMenuItem` و `Font` در `RebuildTrayMenu()` (`MainForm.cs`) و آزادسازی `_trayBoldFont` در `OnFormClosing`
+- سخت‌سازی `CredentialVault.cs`: بررسی `IsManagedTarget` در `ApplyLiveCredentials`، صفر کردن بافر داخلی `MemoryStream` در `SerializeEntries` و بررسی دقیق `ERROR_NOT_FOUND` (`1168`) در `DeleteGenericCredential`
+- رعایت کامل `PrivacyMode` در پیام حذف پروفایل، خلاصهٔ خطای `Sync All` و پیام خطای `PerformSwitch`
+- نقل‌قول کردن مسیر پوشه‌ها هنگام فراخوانی `explorer.exe` در `MainForm.cs`
+
+### Changed
+- یکپارچه‌سازی `scripts/install-plugin.ps1` با فراخوانی مستقیم `Antigravity Switcher.exe --install-plugin` / `--uninstall-plugin` (حذف منطق تکراری و غیراتمی)
+- افزودن تست‌های `CredentialVault.ApplyRejectsUnmanagedTarget` و `Program.PerformSwitchMissingTarget` در `tests/CoreTests.cs`
+
 ## [1.14.0] - 2026-12-20
 
 ### Added

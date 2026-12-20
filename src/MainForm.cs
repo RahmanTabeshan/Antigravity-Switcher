@@ -110,6 +110,7 @@ namespace AntigravitySwitcher
         private readonly ModernToggle _trayToggle;
         private readonly NotifyIcon _trayIcon;
         private ContextMenuStrip _trayMenu;
+        private Font _trayBoldFont;
         private readonly Timer _statusTimer;
 
         private string _lastCardsSignature = "";
@@ -1050,7 +1051,7 @@ namespace AntigravitySwitcher
                 try
                 {
                     string dir = _store.GetProfileDataDir(p);
-                    if (Directory.Exists(dir)) Process.Start("explorer.exe", dir);
+                    if (Directory.Exists(dir)) Process.Start("explorer.exe", "\"" + dir + "\"");
                 }
                 catch { }
             };
@@ -1071,10 +1072,20 @@ namespace AntigravitySwitcher
         private void RebuildTrayMenu()
         {
             _trayMenu.ShowImageMargin = false;
-            _trayMenu.Items.Clear();
+            while (_trayMenu.Items.Count > 0)
+            {
+                ToolStripItem oldItem = _trayMenu.Items[0];
+                _trayMenu.Items.RemoveAt(0);
+                oldItem.Dispose();
+            }
+
+            if (_trayBoldFont == null)
+            {
+                _trayBoldFont = Theme.CreateFont(9f, FontStyle.Bold);
+            }
 
             var openItem = new ToolStripMenuItem(I18n.T("بازکردن Antigravity Switcher", "Open Antigravity Switcher"));
-            openItem.Font = Theme.CreateFont(9f, FontStyle.Bold);
+            openItem.Font = _trayBoldFont;
             openItem.Click += (s, e) => RestoreFromTray();
             _trayMenu.Items.Add(openItem);
             _trayMenu.Items.Add(new ToolStripSeparator());
@@ -1160,12 +1171,15 @@ namespace AntigravitySwitcher
         private void DeleteProfile(ProfileItem p)
         {
             if (p.IsDefaultSystemProfile) return;
+            string safeLabel = _config.PrivacyMode && !string.IsNullOrWhiteSpace(p.AccountEmail)
+                ? Theme.MaskEmail(p.AccountEmail)
+                : p.DisplayName;
             bool confirm = ModernDialog.ShowConfirm(
                 this,
                 I18n.T("حذف پروفایل", "Remove Profile"),
                 I18n.T(
-                    "آیا پروفایل «" + p.DisplayName + "» از لیست حذف شود؟\n\nپوشهٔ دادهٔ پروفایل برای ایمنی دست‌نخورده باقی می‌ماند.",
-                    "Remove profile \"" + p.DisplayName + "\" from the list?\n\nIts profile folder will be kept intact for safety."
+                    "آیا پروفایل «" + safeLabel + "» از لیست حذف شود؟\n\nپوشهٔ دادهٔ پروفایل برای ایمنی دست‌نخورده باقی می‌ماند.",
+                    "Remove profile \"" + safeLabel + "\" from the list?\n\nIts profile folder will be kept intact for safety."
                 ),
                 ModernDialogKind.Warning,
                 I18n.T("حذف از لیست", "Remove"),
@@ -1200,55 +1214,78 @@ namespace AntigravitySwitcher
             ReloadConfigIfChangedOnDisk(false);
             SwitcherConfig snapshot = _store.TryReloadExisting() ?? _config;
             _isSwitchRunning = true;
+            _btnSync.Enabled = false;
 
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
-                string error;
-                Func<string, string, ModernDialogKind, string, string, bool, bool> uiConfirm =
-                    delegate(string title, string message, ModernDialogKind kind, string okText, string cancelText, bool danger)
-                    {
-                        if (IsDisposed || !IsHandleCreated) return false;
-                        bool result = false;
-                        try
-                        {
-                            Invoke(new Action(() =>
-                            {
-                                result = ModernDialog.ShowConfirm(this, title, message, kind, okText, cancelText, danger);
-                            }));
-                        }
-                        catch { }
-                        return result;
-                    };
-
-                bool ok = Program.PerformSwitch(_store, snapshot, profileId, fromTray, out error, this, fromTray ? null : uiConfirm);
-                if (IsDisposed || !IsHandleCreated) return;
+                string error = null;
+                bool ok = false;
                 try
                 {
-                    BeginInvoke(new Action(() =>
+                    Func<string, string, ModernDialogKind, string, string, bool, bool> uiConfirm =
+                        delegate(string title, string message, ModernDialogKind kind, string okText, string cancelText, bool danger)
+                        {
+                            if (IsDisposed || !IsHandleCreated) return false;
+                            bool result = false;
+                            try
+                            {
+                                Invoke(new Action(() =>
+                                {
+                                    result = ModernDialog.ShowConfirm(this, title, message, kind, okText, cancelText, danger);
+                                }));
+                            }
+                            catch { }
+                            return result;
+                        };
+
+                    ok = Program.PerformSwitch(_store, snapshot, profileId, fromTray, out error, this, fromTray ? null : uiConfirm);
+                }
+                catch (Exception ex)
+                {
+                    ok = false;
+                    error = ex.Message;
+                }
+                finally
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        try
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                _isSwitchRunning = false;
+                                _btnSync.Enabled = !_isSyncAllRunning;
+                                ReloadConfigIfChangedOnDisk(false);
+                                if (!ok && !string.IsNullOrEmpty(error))
+                                {
+                                    if (fromTray)
+                                    {
+                                        _trayIcon.ShowBalloonTip(4000, "Antigravity Switcher", error, ToolTipIcon.Warning);
+                                    }
+                                    else
+                                    {
+                                        ModernDialog.ShowInfo(this, Text, error, ModernDialogKind.Warning);
+                                    }
+                                }
+                                RefreshProfilesUi(true);
+                            }));
+                        }
+                        catch
+                        {
+                            _isSwitchRunning = false;
+                        }
+                    }
+                    else
                     {
                         _isSwitchRunning = false;
-                        ReloadConfigIfChangedOnDisk(false);
-                        if (!ok && !string.IsNullOrEmpty(error))
-                        {
-                            if (fromTray)
-                            {
-                                _trayIcon.ShowBalloonTip(4000, "Antigravity Switcher", error, ToolTipIcon.Warning);
-                            }
-                            else
-                            {
-                                ModernDialog.ShowInfo(this, Text, error, ModernDialogKind.Warning);
-                            }
-                        }
-                        RefreshProfilesUi(true);
-                    }));
+                    }
                 }
-                catch { }
             });
         }
 
         private void SyncSingleProfileAsync(ProfileItem profile)
         {
-            if (profile == null || _isSyncAllRunning || _syncingIds.Contains(profile.Id)) return;
+            if (profile == null || _isSwitchRunning || _isSyncAllRunning || _syncingIds.Contains(profile.Id)) return;
             ReloadConfigIfChangedOnDisk(false);
 
             string targetId = profile.Id;
@@ -1259,50 +1296,70 @@ namespace AntigravitySwitcher
 
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
-                string err;
-                QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(_store, activeIdSnapshot, targetId, out err);
-                if (IsDisposed || !IsHandleCreated) return;
-
+                string err = null;
+                QuotaSnapshot snap = null;
                 try
                 {
-                    BeginInvoke(new Action(() =>
-                    {
-                        _syncingIds.Remove(targetId);
-                        if (snap != null)
-                        {
-                            ReloadConfigIfChangedOnDisk(false);
-                            ProfileItem latestTarget = _store.FindById(_config, targetId);
-                            if (latestTarget != null)
-                            {
-                                latestTarget.Quota = snap;
-                                SaveConfigAndTrack(true);
-                            }
-                            RefreshProfilesUi(true);
-                        }
-                        else
-                        {
-                            SetCardSyncingState(targetId, false);
-                            if (!string.IsNullOrEmpty(err))
-                            {
-                                ModernDialog.ShowInfo(this, I18n.T("به‌روزرسانی سهمیه", "Refresh Quota"), err, ModernDialogKind.Warning);
-                            }
-                        }
-                    }));
+                    snap = QuotaService.FetchQuotaForProfile(_store, activeIdSnapshot, targetId, out err);
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    snap = null;
+                    err = ex.Message;
+                }
+                finally
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        try
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                _syncingIds.Remove(targetId);
+                                if (snap != null)
+                                {
+                                    ReloadConfigIfChangedOnDisk(false);
+                                    ProfileItem latestTarget = _store.FindById(_config, targetId);
+                                    if (latestTarget != null)
+                                    {
+                                        latestTarget.Quota = snap;
+                                        SaveConfigAndTrack(true);
+                                    }
+                                    RefreshProfilesUi(true);
+                                }
+                                else
+                                {
+                                    SetCardSyncingState(targetId, false);
+                                    if (!string.IsNullOrEmpty(err))
+                                    {
+                                        ModernDialog.ShowInfo(this, I18n.T("به‌روزرسانی سهمیه", "Refresh Quota"), err, ModernDialogKind.Warning);
+                                    }
+                                }
+                            }));
+                        }
+                        catch
+                        {
+                            _syncingIds.Remove(targetId);
+                        }
+                    }
+                }
             });
         }
 
         private void SyncAllProfilesAsync()
         {
-            if (_isSyncAllRunning) return;
+            if (_isSwitchRunning || _isSyncAllRunning) return;
             ReloadConfigIfChangedOnDisk(false);
 
             string activeIdSnapshot = _config.ActiveProfileId;
+            bool privacySnapshot = _config.PrivacyMode;
             var targets = new List<KeyValuePair<string, string>>();
             foreach (ProfileItem p in _config.Profiles)
             {
-                targets.Add(new KeyValuePair<string, string>(p.Id, p.DisplayName));
+                string safeName = privacySnapshot && !string.IsNullOrWhiteSpace(p.AccountEmail)
+                    ? Theme.MaskEmail(p.AccountEmail)
+                    : p.DisplayName;
+                targets.Add(new KeyValuePair<string, string>(p.Id, safeName));
             }
             if (targets.Count == 0) return;
 
@@ -1315,85 +1372,117 @@ namespace AntigravitySwitcher
                 int okCount = 0;
                 int skipCount = 0;
                 var failedNotes = new List<string>();
-
-                foreach (KeyValuePair<string, string> entry in targets)
-                {
-                    string targetId = entry.Key;
-                    string targetDisplay = entry.Value;
-                    if (IsDisposed || !IsHandleCreated) return;
-                    try
-                    {
-                        BeginInvoke(new Action(() =>
-                        {
-                            _syncingIds.Add(targetId);
-                            SetCardSyncingState(targetId, true);
-                        }));
-                    }
-                    catch { }
-
-                    // Immutable ID snapshot only; never read mutable _config from ThreadPool thread
-                    string err;
-                    QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(_store, activeIdSnapshot, targetId, out err);
-                    bool succeeded = (snap != null);
-                    if (succeeded) okCount++;
-                    else
-                    {
-                        skipCount++;
-                        if (!string.IsNullOrEmpty(err))
-                        {
-                            failedNotes.Add(targetDisplay + ": " + err);
-                        }
-                    }
-
-                    if (IsDisposed || !IsHandleCreated) return;
-                    try
-                    {
-                        BeginInvoke(new Action(() =>
-                        {
-                            _syncingIds.Remove(targetId);
-                            if (succeeded)
-                            {
-                                ReloadConfigIfChangedOnDisk(false);
-                                ProfileItem latestTarget = _store.FindById(_config, targetId);
-                                if (latestTarget != null)
-                                {
-                                    latestTarget.Quota = snap;
-                                    SaveConfigAndTrack(true);
-                                }
-                            }
-                            RefreshProfilesUi(true);
-                        }));
-                    }
-                    catch { }
-                }
-
-                if (IsDisposed || !IsHandleCreated) return;
                 try
                 {
-                    BeginInvoke(new Action(() =>
+                    foreach (KeyValuePair<string, string> entry in targets)
+                    {
+                        string targetId = entry.Key;
+                        string targetDisplay = entry.Value;
+                        if (IsDisposed || !IsHandleCreated) return;
+                        try
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                _syncingIds.Add(targetId);
+                                SetCardSyncingState(targetId, true);
+                            }));
+                        }
+                        catch { }
+
+                        string err = null;
+                        QuotaSnapshot snap = null;
+                        try
+                        {
+                            snap = QuotaService.FetchQuotaForProfile(_store, activeIdSnapshot, targetId, out err);
+                        }
+                        catch (Exception ex)
+                        {
+                            snap = null;
+                            err = ex.Message;
+                        }
+
+                        bool succeeded = (snap != null);
+                        if (succeeded) okCount++;
+                        else
+                        {
+                            skipCount++;
+                            if (!string.IsNullOrEmpty(err))
+                            {
+                                failedNotes.Add(targetDisplay + ": " + err);
+                            }
+                        }
+
+                        if (!IsDisposed && IsHandleCreated)
+                        {
+                            try
+                            {
+                                BeginInvoke(new Action(() =>
+                                {
+                                    _syncingIds.Remove(targetId);
+                                    if (succeeded)
+                                    {
+                                        ReloadConfigIfChangedOnDisk(false);
+                                        ProfileItem latestTarget = _store.FindById(_config, targetId);
+                                        if (latestTarget != null)
+                                        {
+                                            latestTarget.Quota = snap;
+                                            SaveConfigAndTrack(true);
+                                        }
+                                    }
+                                    RefreshProfilesUi(true);
+                                }));
+                            }
+                            catch
+                            {
+                                _syncingIds.Remove(targetId);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    skipCount++;
+                    failedNotes.Add(ex.Message);
+                }
+                finally
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        try
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                _isSyncAllRunning = false;
+                                _btnSync.Enabled = !_isSwitchRunning;
+                                _btnSync.Text = I18n.T("همگام‌سازی همه", "Sync All");
+                                RefreshProfilesUi(true);
+
+                                string summary = I18n.T(
+                                    okCount + " از " + targets.Count + " اکانت با موفقیت به‌روزرسانی شدند.",
+                                    "Updated " + okCount + " of " + targets.Count + " accounts."
+                                );
+                                if (skipCount > 0 && failedNotes.Count > 0)
+                                {
+                                    summary += "\n\n" + string.Join("\n", failedNotes.ToArray());
+                                }
+                                ModernDialog.ShowInfo(
+                                    this,
+                                    I18n.T("همگام‌سازی همه", "Sync All"),
+                                    summary,
+                                    okCount > 0 ? ModernDialogKind.Success : ModernDialogKind.Warning
+                                );
+                            }));
+                        }
+                        catch
+                        {
+                            _isSyncAllRunning = false;
+                        }
+                    }
+                    else
                     {
                         _isSyncAllRunning = false;
-                        _btnSync.Enabled = true;
-                        _btnSync.Text = I18n.T("همگام‌سازی همه", "Sync All");
-                        RefreshProfilesUi(true);
-
-                        string summary = I18n.T(
-                            okCount + " از " + targets.Count + " اکانت با موفقیت به‌روزرسانی شدند.",
-                            "Updated " + okCount + " of " + targets.Count + " accounts."
-                        );
-                        if (skipCount > 0 && failedNotes.Count > 0)
-                        {
-                            summary += "\n\n" + string.Join("\n", failedNotes.ToArray());
-                        }
-                        ModernDialog.ShowInfo(
-                            this,
-                            I18n.T("همگام‌سازی همه", "Sync All"),
-                            summary,
-                            okCount > 0 ? ModernDialogKind.Success : ModernDialogKind.Warning
-                        );
-                    }));
+                    }
                 }
-                catch { }
             });
         }
 
@@ -1479,7 +1568,7 @@ namespace AntigravitySwitcher
                 try
                 {
                     string dir = PluginInstaller.GetPluginDir();
-                    if (Directory.Exists(dir)) Process.Start("explorer.exe", dir);
+                    if (Directory.Exists(dir)) Process.Start("explorer.exe", "\"" + dir + "\"");
                 }
                 catch { }
             };
@@ -1566,7 +1655,7 @@ namespace AntigravitySwitcher
             try
             {
                 _store.EnsureDirectories();
-                Process.Start("explorer.exe", _store.RootDir);
+                Process.Start("explorer.exe", "\"" + _store.RootDir + "\"");
             }
             catch (Exception ex)
             {
@@ -1630,6 +1719,7 @@ namespace AntigravitySwitcher
                 _trayIcon.Dispose();
             }
             if (_trayMenu != null) _trayMenu.Dispose();
+            if (_trayBoldFont != null) _trayBoldFont.Dispose();
             if (_logoBox != null && _logoBox.Image != null)
             {
                 _logoBox.Image.Dispose();

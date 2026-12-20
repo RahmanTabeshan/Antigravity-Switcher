@@ -35,6 +35,9 @@ namespace AntigravitySwitcherTests
                 Run("CredentialVault.DpapiRoundTripAndZeroing", delegate { TestVaultRoundTrip(tempRoot); });
                 Run("CredentialVault.BackupRecoveryAndCorruption", delegate { TestVaultBackupRecovery(tempRoot); });
                 Run("CredentialVault.AllowlistDropsUnmanagedTargets", delegate { TestVaultAllowlist(tempRoot); });
+                Run("CredentialVault.ApplyRejectsUnmanagedTarget", TestVaultApplyRejectsUnmanaged);
+
+                Run("Program.PerformSwitchMissingTarget", delegate { TestPerformSwitchMissingTarget(tempRoot); });
 
                 Run("QuotaService.StripEffortAndDeduplicate", TestQuotaModels);
                 Run("QuotaService.FormatShortAndDetailed", TestQuotaFormatting);
@@ -410,6 +413,36 @@ namespace AntigravitySwitcherTests
             List<CredentialEntry> loaded = CredentialVault.LoadVault(dir, out recovered);
             Assert(loaded.Count == 1, "Unmanaged target must be dropped by allowlist");
             AssertEqual("gemini:antigravity", loaded[0].TargetName, "Only managed target should remain");
+        }
+
+        private static void TestVaultApplyRejectsUnmanaged()
+        {
+            var badEntries = new List<CredentialEntry>
+            {
+                new CredentialEntry { TargetName = "evil:not-allowed", UserName = "u", Persist = 2, Blob = new byte[] { 1, 2 } }
+            };
+            bool threw = false;
+            try
+            {
+                CredentialVault.ApplyLiveCredentials(badEntries);
+            }
+            catch (InvalidOperationException)
+            {
+                threw = true;
+            }
+            Assert(threw, "ApplyLiveCredentials must reject unmanaged targets");
+        }
+
+        private static void TestPerformSwitchMissingTarget(string root)
+        {
+            string dir = NewSubDir(root, "switch-missing");
+            var store = new ProfileStore(dir);
+            string warn;
+            SwitcherConfig cfg = store.Load(out warn);
+
+            string err;
+            bool ok = Program.PerformSwitch(store, cfg, "does-not-exist", true, out err);
+            Assert(!ok && !string.IsNullOrEmpty(err), "PerformSwitch must fail cleanly on unknown profile");
         }
 
         private static void TestQuotaModels()

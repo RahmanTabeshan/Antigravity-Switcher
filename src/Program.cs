@@ -376,15 +376,15 @@ namespace AntigravitySwitcher
                         string previousLastUsed = target.LastUsedAt;
                         bool isSwitchingProfile = !string.Equals(previousActiveId, target.Id, StringComparison.OrdinalIgnoreCase);
 
-                        string outgoingVaultDir = Path.Combine(store.ProfilesDir, ProfileStore.SanitizeProfileId(string.IsNullOrWhiteSpace(previousActiveId) ? "default" : previousActiveId));
-                        string targetVaultDir = Path.Combine(store.ProfilesDir, ProfileStore.SanitizeProfileId(target.Id));
-
                         System.Collections.Generic.List<CredentialEntry> liveSnapshot = null;
                         System.Collections.Generic.List<CredentialEntry> targetCreds = null;
                         bool credentialsModified = false;
 
                         try
                         {
+                            string outgoingVaultDir = Path.Combine(store.ProfilesDir, ProfileStore.SanitizeProfileId(string.IsNullOrWhiteSpace(previousActiveId) ? "default" : previousActiveId));
+                            string targetVaultDir = Path.Combine(store.ProfilesDir, ProfileStore.SanitizeProfileId(target.Id));
+
                             if (isSwitchingProfile)
                             {
                                 liveSnapshot = CredentialVault.ReadLiveCredentials();
@@ -415,18 +415,50 @@ namespace AntigravitySwitcher
                         catch (Exception ex)
                         {
                             LogStep("EXCEPTION: " + ex.GetType().Name + ": " + ex.Message);
+                            bool rollbackOk = true;
                             if (credentialsModified && liveSnapshot != null)
                             {
-                                try { CredentialVault.ApplyLiveCredentials(liveSnapshot); } catch { }
+                                try
+                                {
+                                    CredentialVault.ApplyLiveCredentials(liveSnapshot);
+                                    LogStep("ROLLBACK credentials OK");
+                                }
+                                catch (Exception rbEx)
+                                {
+                                    rollbackOk = false;
+                                    LogStep("ROLLBACK credentials FAILED: " + rbEx.GetType().Name + ": " + rbEx.Message);
+                                }
                             }
 
                             config.ActiveProfileId = previousActiveId;
                             target.LastUsedAt = previousLastUsed;
-                            try { store.SaveAtomic(config); } catch { store.RollbackFromBackup(); }
-                            errorMessage = I18n.T(
-                                "اجرای پروفایل «" + target.DisplayName + "» ناموفق بود و وضعیت قبلی بازیابی شد:\n",
-                                "Failed to launch profile \"" + target.DisplayName + "\". Previous state was restored:\n"
-                            ) + ex.Message;
+                            try
+                            {
+                                store.SaveAtomic(config);
+                            }
+                            catch (Exception cfgRbEx)
+                            {
+                                LogStep("ROLLBACK config SaveAtomic FAILED: " + cfgRbEx.GetType().Name + ": " + cfgRbEx.Message);
+                                if (!store.RollbackFromBackup())
+                                {
+                                    rollbackOk = false;
+                                    LogStep("ROLLBACK config backup FAILED");
+                                }
+                            }
+
+                            string safeLabel = config.PrivacyMode && !string.IsNullOrWhiteSpace(target.AccountEmail)
+                                ? Theme.MaskEmail(target.AccountEmail)
+                                : target.DisplayName;
+
+                            errorMessage = rollbackOk
+                                ? I18n.T(
+                                    "اجرای پروفایل «" + safeLabel + "» ناموفق بود و وضعیت قبلی بازیابی شد:\n",
+                                    "Failed to launch profile \"" + safeLabel + "\". Previous state was restored:\n"
+                                ) + ex.Message
+                                : I18n.T(
+                                    "اجرای پروفایل «" + safeLabel + "» ناموفق بود و بازیابی کامل وضعیت قبلی نیز با خطا مواجه شد. لطفاً پیش از ادامه وضعیت را بررسی کنید:\n",
+                                    "Failed to launch profile \"" + safeLabel + "\", and rolling back the previous state also failed. Please verify your active account before continuing:\n"
+                                ) + ex.Message;
                             return false;
                         }
                         finally
