@@ -1,0 +1,57 @@
+#ifndef MyAppVersion
+  #define MyAppVersion "1.11.1"
+#endif
+
+#define MyAppName "Antigravity Switcher"
+#define MyAppPublisher "Rahman Tabeshan"
+#define MyAppURL "https://github.com/RahmanTabeshan/Antigravity-Switcher"
+#define MyAppExeName "Antigravity Switcher.exe"
+
+[Setup]
+AppId={{8D6E4A21-3E77-4A43-B45F-2F1E8B93D104}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} v{#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}/issues
+AppUpdatesURL={#MyAppURL}/releases
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+DisableProgramGroupPage=yes
+LicenseFile=..\LICENSE
+OutputDir=..\release
+OutputBaseFilename=Antigravity-Switcher-Setup-{#MyAppVersion}
+SetupIconFile=..\assets\app.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=force
+CloseApplicationsFilter={#MyAppExeName}
+ArchitecturesInstallIn64BitMode=x64compatible
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Additional shortcuts:"
+Name: "installplugin"; Description: "Add optional shortcut plugin inside &Antigravity"; GroupDescription: "Antigravity integration:"; Flags: unchecked
+
+[Files]
+Source: "..\Antigravity Switcher.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-plugin"; Flags: runhidden waituntilterminated; Tasks: installplugin
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-plugin"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAgyPlugin"

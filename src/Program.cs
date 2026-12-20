@@ -129,6 +129,38 @@ namespace AntigravitySwitcher
                     return okCount > 0 ? 0 : 1;
                 }
 
+                if (cmd == "--install-plugin")
+                {
+                    AttachConsole(-1);
+                    try
+                    {
+                        PluginInstaller.Install(Application.ExecutablePath);
+                        Console.WriteLine("OK\t" + PluginInstaller.GetPluginDir());
+                        return 0;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine("ERROR: " + ex.Message);
+                        return 1;
+                    }
+                }
+
+                if (cmd == "--uninstall-plugin")
+                {
+                    AttachConsole(-1);
+                    try
+                    {
+                        PluginInstaller.Uninstall();
+                        Console.WriteLine("OK");
+                        return 0;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine("ERROR: " + ex.Message);
+                        return 1;
+                    }
+                }
+
                 if (cmd == "--switch" && args.Length >= 2)
                 {
                     Application.EnableVisualStyles();

@@ -37,13 +37,19 @@
 - `Antigravity Switcher.exe --switch <profile-id>` — جابه‌جایی امن به پروفایل مشخص
 - `Antigravity Switcher.exe --tray` — اجرا در System Tray
 
+## دانلود و نصب (Releases)
+
+از صفحهٔ [GitHub Releases](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases) یکی از دو گزینه را دانلود کنید:
+- **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.12.0.exe` (نصب در مسیر ثابت `%LOCALAPPDATA%\Programs\Antigravity Switcher\` بدون نیاز به دسترسی Admin، همراه با تیک اختیاری نصب پلاگین داخل Antigravity)
+- **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.12.0.exe`
+
 ## بیلد از سورس (Build from Source)
 
 ```powershell
-# (Optional) Regenerate app.ico and preview PNG
-powershell -ExecutionPolicy Bypass -File scripts/generate-icon.ps1
+# Build both Installer (Setup.exe) and Portable executable (requires Inno Setup 6)
+powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1
 
-# Compile standalone executable using Windows built-in csc.exe (v4.0.30319)
+# Or compile only the standalone executable
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ```
 

@@ -3,6 +3,13 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.12.0] - 2026-12-20
+
+### Added
+- اسکریپت ساخت نصاب رسمی ویندوز با **Inno Setup** (`installer/AntigravitySwitcher.iss`) و اسکریپت `scripts/build-release.ps1` برای تولید هم‌زمان **فایل نصبی (`Setup.exe`)**، **فایل پرتابل (`Portable.exe`)** و `SHA256SUMS.txt`
+- تیک اختیاری **«Add optional shortcut plugin inside Antigravity»** داخل ویزارد نصاب و حذف تمیز پلاگین در هنگام Uninstall (با حفظ پروفایل‌های ذخیره‌شده)
+- پارامترهای خط فرمان `--install-plugin` و `--uninstall-plugin` در `Program.cs`
+
 ## [1.11.1] - 2026-12-20
 
 ### Changed
