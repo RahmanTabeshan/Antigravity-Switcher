@@ -44,6 +44,7 @@
 | **افزودن اکانت یک‌کلیکه** | ساخت پروفایل با یک کلیک و تشخیص خودکار آدرس جیمیل پس از ورود در Antigravity |
 | **دوزبانه و چندتم** | پشتیبانی از **English** (پیش‌فرض) و **فارسی (RTL)** + تم **Dark / Light / System** |
 | **حالت مخفی‌سازی (Privacy Mode)** | ماسک کردن آدرس ایمیل‌ها در کارت‌ها و مودال‌ها برای اسکرین‌شات یا اشتراک صفحه |
+| **بررسی آپدیت** | دکمهٔ دستی **بررسی آپدیت** برای چک‌کردن آخرین نسخه در GitHub Releases و نمایش تغییرات و لینک دانلود مستقیم |
 | **پلاگین اختیاری داخل Antigravity** | دکمهٔ **Add to Antigravity** پلاگین سراسری `account-switcher` را در مسیر رسمی پلاگین‌ها نصب می‌کند (فقط این پلاگین اختیاری نیاز به **Node.js** دارد) |
 
 ---
@@ -52,12 +53,12 @@
 
 از صفحهٔ [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest) دانلود کنید:
 
-1. **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.16.2.exe`
+1. **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.18.0.exe`
    - نصب در مسیر ثابت `%LOCALAPPDATA%\Programs\Antigravity Switcher\` بدون نیاز به دسترسی Admin
    - ساخت شورتکات دسکتاپ و منوی استارت با آیکون اختصاصی
    - گزینهٔ اختیاری **«Add optional shortcut plugin inside Antigravity»** داخل ویزارد نصب (فایل `mcp_config.json` هنگام نصب به‌صورت پویا ساخته می‌شود)
    - حذف استاندارد از **Add/Remove Programs** (با حفظ اکانت‌ها و پروفایل‌های ذخیره‌شده)
-2. **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.16.2.exe`
+2. **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.18.0.exe`
 
 > **نکته:** صحت فایل‌های دانلودشده را می‌توانید با `SHA256SUMS.txt` در همان Release بررسی کنید. از آنجا که فایل اجرایی این پروژهٔ متن‌باز بدون گواهی امضای کد (Code Signing) است، ممکن است Windows SmartScreen هشدار دهد؛ در این صورت با زدن **More info → Run anyway** اجرا کنید. تغییرات کامل هر نسخه در [CHANGELOG.md](CHANGELOG.md) ثبت شده است.
 

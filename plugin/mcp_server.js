@@ -7,7 +7,7 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 
 const APP_URI = 'ui://account-switcher/launcher.html';
-const SERVER_INFO = { name: 'account-switcher', version: '1.17.0' };
+const SERVER_INFO = { name: 'account-switcher', version: '1.18.0' };
 const PROTOCOL_VERSION = '2025-03-26';
 const MAX_LOG_BYTES = 256 * 1024;
 
@@ -153,7 +153,19 @@ function logSwitchEvent(msg) {
       }
     } catch {}
 
-    try { lockFd = fs.openSync(lockFile, 'wx'); } catch {}
+    try {
+      let attempts = 0;
+      while (attempts < 5 && lockFd === null) {
+        try {
+          lockFd = fs.openSync(lockFile, 'wx');
+        } catch {
+          attempts++;
+          if (attempts < 5 && typeof Atomics !== 'undefined' && typeof SharedArrayBuffer !== 'undefined') {
+            try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); } catch {}
+          }
+        }
+      }
+    } catch {}
 
     if (lockFd !== null) {
       try {
@@ -625,7 +637,7 @@ function buildLauncherHtml() {
           setStatus(lang === 'en' ? 'Opening switch confirmation...' : 'در حال بازکردن پنجرهٔ تأیید سوییچ...');
           try {
             await callTool('app_switch_account', { id: acc.id });
-            setStatus(lang === 'en' ? 'Confirmation opened — click Close & Switch.' : 'پنجرهٔ تأیید باز شد — روی «بستن و سوییچ» بزنید.');
+            setStatus(lang === 'en' ? 'Switch confirmation opened — confirm in the popup window.' : 'پنجرهٔ تأیید سوییچ باز شد — در پنجرهٔ بازشده تأیید کنید.');
           } catch (e) {
             setStatus(String(e && e.message || e));
           }

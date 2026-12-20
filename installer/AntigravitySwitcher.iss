@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.17.0"
+  #define MyAppVersion "1.18.0"
 #endif
 
 #define MyAppName "Antigravity Switcher"
@@ -29,7 +29,7 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=force
+CloseApplications=yes
 CloseApplicationsFilter={#MyAppExeName}
 ArchitecturesInstallIn64BitMode=x64compatible
 
@@ -60,6 +60,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: no
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-plugin"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAgyPlugin"
 
 [Code]
+// Uses USERPROFILE of the installing user; when running non-elevated (default), this matches the current user's Antigravity plugin dir.
 function ShouldAutoUpdatePlugin(): Boolean;
 var
   ManifestPath: String;

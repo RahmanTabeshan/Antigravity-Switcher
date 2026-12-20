@@ -44,6 +44,7 @@
 | **One-Click Add Account** | Creates a new isolated profile in one click and automatically picks up the Gmail address once you sign in inside Antigravity |
 | **Bilingual & Multi-Theme** | **English** (default) and **فارسی (RTL)** + **Dark / Light / System** themes |
 | **Privacy / Streamer Mode** | Masks Gmail addresses across cards, KPIs, and dialogs for safe screenshots and screen sharing |
+| **Check for Updates** | Manual **Check Update** button (and Tray menu item) checks GitHub Releases and displays release notes and direct download links |
 | **Optional Antigravity Plugin** | **Add to Antigravity** installs the global `account-switcher` plugin (only this optional plugin requires **Node.js**) |
 
 ---
@@ -52,12 +53,12 @@
 
 Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest):
 
-1. **Windows Installer (Recommended):** `Antigravity-Switcher-Setup-1.16.2.exe`
+1. **Windows Installer (Recommended):** `Antigravity-Switcher-Setup-1.18.0.exe`
    - Per-user install to `%LOCALAPPDATA%\Programs\Antigravity Switcher\` (no Administrator prompt required)
    - Desktop & Start Menu shortcuts with the custom borderless icon
    - Optional checkbox during setup: **Add optional shortcut plugin inside Antigravity** (`mcp_config.json` is generated dynamically at install time)
    - Clean uninstaller in **Add/Remove Programs** (keeps saved account profiles intact)
-2. **Portable Single-File Executable:** `Antigravity-Switcher-Portable-1.16.2.exe`
+2. **Portable Single-File Executable:** `Antigravity-Switcher-Portable-1.18.0.exe`
 
 > Verify downloads against `SHA256SUMS.txt` attached to each release. Because this open-source binary is unsigned, Windows SmartScreen may show a warning — choose **More info → Run anyway** after verifying the checksum. See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 

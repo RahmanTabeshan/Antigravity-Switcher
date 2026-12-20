@@ -42,7 +42,11 @@ namespace AntigravitySwitcher
             Cursor = Cursors.Hand;
             TabStop = true;
             AccessibleRole = AccessibleRole.ListItem;
-            AccessibleName = profile != null ? profile.DisplayName : "";
+            AccessibleName = profile != null
+                ? ((privacyMode && !string.IsNullOrWhiteSpace(profile.AccountEmail))
+                    ? Theme.MaskEmail(profile.AccountEmail)
+                    : profile.DisplayName)
+                : "";
         }
 
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
@@ -150,6 +154,7 @@ namespace AntigravitySwitcher
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (_profile == null) return;
             bool rtl = I18n.IsRtl;
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -363,18 +368,19 @@ namespace AntigravitySwitcher
 
                     int totalBarsW = Math.Max(180, barsRight - barsLeft);
                     int gap = 20;
-                    int barW = (totalBarsW - gap) / 2;
+                    bool hasBoth = (fiveHour != null && weekly != null);
+                    int barW = hasBoth ? ((totalBarsW - gap) / 2) : totalBarsW;
 
                     if (fiveHour != null)
                     {
-                        Rectangle r5 = rtl
-                            ? new Rectangle(barsRight - barW, 78, barW, 38)
-                            : new Rectangle(barsLeft, 78, barW, 38);
+                        Rectangle r5 = (!hasBoth || !rtl)
+                            ? new Rectangle(barsLeft, 78, barW, 38)
+                            : new Rectangle(barsRight - barW, 78, barW, 38);
                         DrawQuotaBar(g, r5, I18n.T("سقف ۵ ساعته", "5h Limit"), fiveHour, rtl);
                     }
                     if (weekly != null)
                     {
-                        Rectangle rw = rtl
+                        Rectangle rw = (!hasBoth || rtl)
                             ? new Rectangle(barsLeft, 78, barW, 38)
                             : new Rectangle(barsRight - barW, 78, barW, 38);
                         DrawQuotaBar(g, rw, I18n.T("سقف هفتگی", "Weekly Limit"), weekly, rtl);

@@ -52,6 +52,10 @@ namespace AntigravitySwitcherTests
                 Run("QuotaService.SnapshotInactiveWithoutVault", delegate { TestQuotaSnapshotInactive(tempRoot); });
                 Run("QuotaService.SwapPartialFailureRollsBack", delegate { TestQuotaSwapPartialFailureRollback(tempRoot); });
                 Run("QuotaService.SwapRestoreFailureKeepsJournal", delegate { TestQuotaSwapRestoreFailureKeepsJournal(tempRoot); });
+                Run("QuotaService.RecoveryPersistsDefaultMarker", delegate { TestRecoveryPersistsMarker(tempRoot); });
+                Run("ProfileStore.MutateConfigLockedAndEmailSync", delegate { TestMutateConfigLocked(tempRoot); });
+                Run("Program.MergeQuotaMissingProfile", delegate { TestMergeQuotaMissingProfile(tempRoot); });
+                Run("UpdateChecker.CompareParseAndTrust", TestUpdateChecker);
 
                 Run("I18n.NormalizeAndLabels", TestI18n);
                 Run("Theme.ModesMaskAndDates", TestThemeHelpers);
@@ -750,6 +754,109 @@ namespace AntigravitySwitcherTests
             Assert(QuotaService.HasPendingJournal(store), "Pending journal must remain on disk when restore fails");
             List<CredentialEntry> recoveredEntries = CredentialVault.LoadSnapshotFile(QuotaService.GetPendingJournalPath(store));
             Assert(recoveredEntries.Count == 1 && recoveredEntries[0].UserName == "live", "Pending journal must contain original live snapshot");
+        }
+
+        private static void TestRecoveryPersistsMarker(string root)
+        {
+            string dir = NewSubDir(root, "recover-marker");
+            string fakeDefaultDir = NewSubDir(root, "recover-marker-default");
+            var store = new ProfileStore(dir);
+            string warn;
+            SwitcherConfig cfg = store.Load(out warn);
+            ProfileItem def = cfg.Profiles[0];
+            def.AccountEmail = "owner@example.com";
+            def.LastUsedAt = DateTime.UtcNow.AddMinutes(-10).ToString("o");
+            store.SaveAtomic(cfg);
+
+            string defStorage = Path.Combine(fakeDefaultDir, "app_storage.json");
+            DateTime crashWrite = DateTime.UtcNow.AddMinutes(5);
+            File.WriteAllText(defStorage, "{\"agy.onboarding.lastLoginUsername\":\"other@example.com\"}", Encoding.UTF8);
+            File.SetLastWriteTimeUtc(defStorage, crashWrite);
+
+            var live = new List<CredentialEntry>
+            {
+                new CredentialEntry { TargetName = "gemini:antigravity", UserName = "live", Persist = 2, Blob = new byte[] { 7, 8 } }
+            };
+            CredentialVault.SaveSnapshotFileAtomic(QuotaService.GetPendingJournalPath(store), live);
+
+            bool restored = false;
+            bool ok = QuotaService.RecoverPendingQuotaSwapUnderLock(
+                store,
+                delegate(List<CredentialEntry> entries) { restored = (entries != null && entries.Count == 1); },
+                fakeDefaultDir
+            );
+            Assert(ok && restored, "Recovery must restore saved snapshot");
+            Assert(!QuotaService.HasPendingJournal(store), "Pending journal must be removed after recovery");
+
+            // Clear in-memory static to prove marker persisted on disk protects default email
+            QuotaService.LastQuotaSwapDefaultStorageWriteUtc = DateTime.MinValue;
+            store.RefreshAccountEmails(cfg, fakeDefaultDir);
+            AssertEqual("owner@example.com", def.AccountEmail, "Recovery marker must stop default email overwrite");
+        }
+
+        private static void TestMutateConfigLocked(string root)
+        {
+            string dir = NewSubDir(root, "mutate-locked");
+            var store = new ProfileStore(dir);
+            string warn;
+            store.Load(out warn);
+
+            SwitcherConfig updated;
+            string err;
+            using (FileLockHandle held = ProcessGuard.AcquireLock(store.LockPath, 500))
+            {
+                Assert(held != null, "Expected to acquire test lock");
+                bool okBusy = store.MutateConfigLocked(delegate(SwitcherConfig c) { c.Language = "fa"; }, 150, out updated, out err);
+                Assert(!okBusy && !string.IsNullOrEmpty(err), "MutateConfigLocked must refuse to write when lock is held");
+            }
+
+            bool okFree = store.MutateConfigLocked(delegate(SwitcherConfig c) { c.Language = "fa"; }, 500, out updated, out err);
+            Assert(okFree && updated != null && updated.Language == "fa", "MutateConfigLocked must succeed when lock is free");
+            AssertEqual("fa", store.TryReloadExisting().Language, "Mutated language must persist on disk");
+        }
+
+        private static void TestMergeQuotaMissingProfile(string root)
+        {
+            string dir = NewSubDir(root, "merge-missing");
+            var store = new ProfileStore(dir);
+            string warn;
+            store.Load(out warn);
+            string err;
+            bool ok = Program.MergeQuotaSnapshot(store, "missing", new QuotaSnapshot(), out err);
+            Assert(!ok && !string.IsNullOrEmpty(err), "MergeQuotaSnapshot must fail cleanly for missing profile");
+        }
+
+        private static void TestUpdateChecker()
+        {
+            Assert(UpdateChecker.CompareVersions("1.17.0", "1.18.0") > 0, "1.18.0 > 1.17.0");
+            Assert(UpdateChecker.CompareVersions("1.17.0", "v1.17.0") == 0, "v1.17.0 == 1.17.0");
+            Assert(UpdateChecker.CompareVersions("2.0.0", "1.99.99") < 0, "1.99.99 < 2.0.0");
+            Assert(UpdateChecker.CompareVersions("1.17.0", "1.17.1-beta") > 0, "1.17.1 > 1.17.0");
+
+            Assert(UpdateChecker.IsTrustedReleaseUrl("https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/tag/v1.18.0"), "Trusted release URL");
+            Assert(!UpdateChecker.IsTrustedReleaseUrl("http://github.com/RahmanTabeshan/Antigravity-Switcher/releases"), "HTTP must be rejected");
+            Assert(!UpdateChecker.IsTrustedReleaseUrl("https://github.com.evil.com/RahmanTabeshan/Antigravity-Switcher/releases"), "Spoofed host must be rejected");
+            Assert(!UpdateChecker.IsTrustedReleaseUrl("https://github.com/Other/Repo/releases/download/v1.0.0/app.exe"), "Wrong repo must be rejected");
+
+            string sampleJson = "{" +
+                "\"tag_name\":\"v1.19.0\"," +
+                "\"name\":\"Release v1.19.0\"," +
+                "\"html_url\":\"https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/tag/v1.19.0\"," +
+                "\"body\":\"Line 1\\nLine 2\"," +
+                "\"assets\":[" +
+                    "{\"name\":\"Antigravity-Switcher-Setup-1.19.0.exe\",\"size\":2400000,\"browser_download_url\":\"https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/download/v1.19.0/Antigravity-Switcher-Setup-1.19.0.exe\"}," +
+                    "{\"name\":\"Antigravity-Switcher-Portable-1.19.0.exe\",\"size\":780000,\"browser_download_url\":\"https://evil.example/payload.exe\"}" +
+                "]" +
+            "}";
+            string err;
+            UpdateInfo info = UpdateChecker.ParseReleaseJson(sampleJson, "1.18.0", out err);
+            Assert(info != null && string.IsNullOrEmpty(err), "ParseReleaseJson failed: " + err);
+            Assert(info.IsUpdateAvailable, "Expected update available");
+            AssertEqual("1.19.0", info.LatestVersion, "LatestVersion mismatch");
+            Assert(!string.IsNullOrEmpty(info.SetupDownloadUrl), "Trusted setup asset URL must be kept");
+            AssertEqual("", info.PortableDownloadUrl, "Untrusted portable asset URL must be dropped");
+            AssertEqual("2.3 MB", UpdateChecker.FormatFileSize(2400000), "FormatFileSize MB mismatch");
+            AssertEqual("761 KB", UpdateChecker.FormatFileSize(780000), "FormatFileSize KB mismatch");
         }
 
         private static void TestQuotaModels()

@@ -3,6 +3,22 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.18.0] - 2026-12-21
+
+### Added
+- **بررسی دستی آپدیت (Update Checker):**
+  - افزودن دکمهٔ **بررسی آپدیت** (و کلیک روی نشانگر نسخه و منوی System Tray) با ماژول جدید `src/UpdateChecker.cs` و دیالوگ مدرن `UpdateDialog`.
+  - بررسی آخرین نسخه از GitHub Releases API (فقط هنگام کلیک کاربر، با پشتیبانی TLS 1.2 روی `.NET Framework 4.0+` و اعتبارسنجی دقیق دامین/مسیر لینک‌های `https://github.com/RahmanTabeshan/Antigravity-Switcher/`).
+- افزودن مرحلهٔ کامپایل Inno Setup (`installer/AntigravitySwitcher.iss`) به CI در `.github/workflows/ci.yml`.
+
+### Fixed
+- **ثبت `quotaswap.marker` حین بازیابی crash (`QuotaService.RecoverPendingQuotaSwapUnderLock`):** جلوگیری از بازنویسی ایمیل `default` پس از بازیابی از `quotaswap.pending.dpapi`.
+- **قفل‌گذاری کامل نوشتن‌های `profiles.json` در GUI (`ProfileStore.MutateConfigLocked` و `RefreshAccountEmailsLocked`)** و خواندنی نگه‌داشتن دستورهای `--list` و `--status` (اجرای `RefreshAccountEmails` فقط در GUI).
+- **بررسی `null` در `QuotaDetailDialog` و `QuotaGroupCard`** (`Dialogs.cs`) و محافظت در برابر خروج ناگهانی از برنامه (دکمهٔ X / Tray Exit) هنگام اجرای سوییچ یا همگام‌سازی.
+- **تک‌خطی‌کردن خروجی‌های `ERROR` و `SKIP\t` در CLI (`Program.OneLine`)** تا خط دوم پیام `Eligibility check failed` در پلاگین MCP حذف نشود، و رد کردن آرگومان سوم ناشناخته در `--switch`.
+- **رفع جزئیات UI و دسترسی‌پذیری:** تاریخ‌های `CultureInfo.InvariantCulture` در `Theme.FormatRelativePast`، ناوبری کیبورد و کنتراست Light Mode برای انتخاب رنگ کارت (`ColorSwatchControl`)، رعایت `PrivacyMode` در `AccessibleName` کارت و گسترش نوار سهمیه هنگام وجود فقط یکی از محدودیت‌های `5h`/`weekly`، همگام‌سازی زندهٔ `CloseToTray`، و `CloseApplications=yes` در نصب‌کننده.
+- **پلاگین و تست‌ها:** تلاش مجدد قفل در `logSwitchEvent` پلاگین، به‌روزرسانی متن وضعیت `Switch` و `SKILL.md`، محدودکردن fallback تطبیق `language_server` به `\antigravity\resources\`، و افزودن تست‌های رگرسیون جدید در `tests/CoreTests.cs` (۳۵ تست PASS).
+
 ## [1.17.0] - 2026-12-21
 
 ### Fixed

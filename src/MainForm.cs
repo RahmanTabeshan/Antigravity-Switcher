@@ -101,6 +101,7 @@ namespace AntigravitySwitcher
         private readonly ModernSelectBox _themeSelect;
         private readonly ModernSelectBox _langSelect;
         private readonly ModernButton _btnPrivacy;
+        private readonly ModernButton _btnUpdate;
         private readonly KpiCard _kpiCount;
         private readonly KpiCard _kpiActive;
         private readonly KpiCard _kpiQuota;
@@ -118,6 +119,9 @@ namespace AntigravitySwitcher
         private readonly object _syncingIdsLock = new object();
         private bool _isSyncAllRunning;
         private bool _isSwitchRunning;
+        private bool _isCheckingUpdate;
+        private bool _suppressTrayToggleEvent;
+        private UpdateInfo _availableUpdate;
         private DateTime _lastConfigWriteUtc = DateTime.MinValue;
         private bool _allowExit;
         private readonly PictureBox _logoBox;
@@ -137,8 +141,8 @@ namespace AntigravitySwitcher
 
             Text = "Antigravity Switcher v" + Program.GetAppVersion();
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(820, 560);
-            Size = new Size(860, 650);
+            MinimumSize = new Size(860, 560);
+            Size = new Size(900, 650);
             RightToLeft = RightToLeft.No;
             RightToLeftLayout = false;
             Font = Theme.CreateFont(9.5f, FontStyle.Regular);
@@ -211,10 +215,12 @@ namespace AntigravitySwitcher
 
             _versionBadge = new Panel
             {
-                Size = new Size(56, 22),
-                BackColor = Color.Transparent
+                Size = new Size(58, 22),
+                BackColor = Color.Transparent,
+                Cursor = Cursors.Hand
             };
             Theme.EnableDoubleBuffering(_versionBadge);
+            _versionBadge.Click += (s, e) => CheckForUpdatesAsync();
             _versionBadge.Paint += (s, e) =>
             {
                 Graphics g = e.Graphics;
@@ -271,9 +277,19 @@ namespace AntigravitySwitcher
             };
             _btnPrivacy.Click += (s, e) => TogglePrivacyMode();
 
+            // Next to Privacy: Check for Updates button
+            _btnUpdate = new ModernButton
+            {
+                Size = new Size(108, 32),
+                Font = Theme.CreateFont(8.1f, FontStyle.Bold),
+                CornerRadius = 9,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            _btnUpdate.Click += (s, e) => CheckForUpdatesAsync();
+
             _header.Controls.AddRange(new Control[]
             {
-                _logoBox, _titleLabel, _versionBadge, _subtitleLabel, _themeSelect, _langSelect, _btnPrivacy
+                _logoBox, _titleLabel, _versionBadge, _subtitleLabel, _themeSelect, _langSelect, _btnPrivacy, _btnUpdate
             });
 
             Action layoutHeader = () =>
@@ -282,6 +298,7 @@ namespace AntigravitySwitcher
                 _themeSelect.Location = new Point(_header.ClientSize.Width - 20 - _themeSelect.Width, 25);
                 _langSelect.Location = new Point(_themeSelect.Left - 8 - _langSelect.Width, 25);
                 _btnPrivacy.Location = new Point(_langSelect.Left - 8 - _btnPrivacy.Width, 25);
+                _btnUpdate.Location = new Point(_btnPrivacy.Left - 8 - _btnUpdate.Width, 25);
             };
             _header.Layout += (s, e) => layoutHeader();
             _header.Resize += (s, e) => layoutHeader();
@@ -411,10 +428,9 @@ namespace AntigravitySwitcher
             };
             _trayToggle.CheckedChanged += (s, e) =>
             {
+                if (_suppressTrayToggleEvent) return;
                 bool desired = _trayToggle.Checked;
-                ReloadConfigIfChangedOnDisk(false);
-                _config.CloseToTray = desired;
-                SaveConfigAndTrack(true);
+                MutateConfigLocked(cfg => { cfg.CloseToTray = desired; }, true);
             };
 
             _lblTray = new Label
@@ -453,10 +469,14 @@ namespace AntigravitySwitcher
             _statusTimer.Tick += (s, e) =>
             {
                 bool reloaded = ReloadConfigIfChangedOnDisk(true);
-                bool emailChanged = _store.RefreshAccountEmails(_config);
-                if (emailChanged)
+                bool emailChanged = false;
+                if (!_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing())
                 {
-                    _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
+                    emailChanged = _store.RefreshAccountEmailsLocked(ref _config, ProfileStore.GetDefaultAntigravityDataDir(), 200);
+                    if (emailChanged)
+                    {
+                        _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
+                    }
                 }
                 if (reloaded || emailChanged)
                 {
@@ -598,6 +618,13 @@ namespace AntigravitySwitcher
             _config = latest;
             _lastConfigWriteUtc = writeUtc;
 
+            if (_trayToggle.Checked != _config.CloseToTray)
+            {
+                _suppressTrayToggleEvent = true;
+                try { _trayToggle.Checked = _config.CloseToTray; }
+                finally { _suppressTrayToggleEvent = false; }
+            }
+
             if (applyUiIfAppearanceChanged && (langChanged || themeChanged))
             {
                 I18n.SetLanguage(_config.Language);
@@ -607,27 +634,26 @@ namespace AntigravitySwitcher
             return true;
         }
 
-        private bool SaveConfigAndTrack(bool showErrorDialog)
+        private bool MutateConfigLocked(Action<SwitcherConfig> mutator, bool showErrorDialog)
         {
-            try
+            SwitcherConfig updated;
+            string err;
+            if (_store.MutateConfigLocked(mutator, 3000, out updated, out err))
             {
-                _store.SaveAtomic(_config);
+                _config = updated;
                 _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
                 return true;
             }
-            catch (Exception ex)
+            if (showErrorDialog && !IsDisposed && IsHandleCreated && !string.IsNullOrEmpty(err))
             {
-                if (showErrorDialog && !IsDisposed && IsHandleCreated)
-                {
-                    ModernDialog.ShowInfo(
-                        this,
-                        Text,
-                        I18n.T("ذخیرهٔ تنظیمات ناموفق بود:\n", "Failed to save settings:\n") + ex.Message,
-                        ModernDialogKind.Error
-                    );
-                }
-                return false;
+                ModernDialog.ShowInfo(
+                    this,
+                    Text,
+                    I18n.T("ذخیرهٔ تنظیمات ناموفق بود:\n", "Failed to save settings:\n") + err,
+                    ModernDialogKind.Error
+                );
             }
+            return false;
         }
 
         private void DisposeMenuOnClose(ContextMenuStrip menu)
@@ -715,20 +741,16 @@ namespace AntigravitySwitcher
 
         private void SetThemeMode(string mode)
         {
-            ReloadConfigIfChangedOnDisk(false);
             string normalized = Theme.NormalizeMode(mode);
-            _config.ThemeMode = normalized;
-            SaveConfigAndTrack(true);
+            MutateConfigLocked(cfg => { cfg.ThemeMode = normalized; }, true);
             Theme.ApplyMode(normalized);
             ApplyThemeAndLanguage();
         }
 
         private void SetLanguage(string lang)
         {
-            ReloadConfigIfChangedOnDisk(false);
             string normalized = I18n.Normalize(lang);
-            _config.Language = normalized;
-            SaveConfigAndTrack(true);
+            MutateConfigLocked(cfg => { cfg.Language = normalized; }, true);
             I18n.SetLanguage(normalized);
             ApplyThemeAndLanguage();
         }
@@ -785,6 +807,8 @@ namespace AntigravitySwitcher
                 _btnPrivacy.BorderColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.Border;
                 _btnPrivacy.TextColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.TextSecondary;
 
+                UpdateCheckButtonAppearance();
+
                 // Bottom dock buttons
                 _btnAdd.RtlText = I18n.IsRtl;
                 _btnAdd.Text = I18n.T("افزودن اکانت", "Add Account");
@@ -827,6 +851,7 @@ namespace AntigravitySwitcher
                 _themeSelect.AccessibleName = I18n.T("انتخاب تم", "Theme selector") + ": " + _themeSelect.Text;
                 _langSelect.AccessibleName = I18n.T("انتخاب زبان", "Language selector") + ": " + _langSelect.Text;
                 _btnPrivacy.AccessibleName = _btnPrivacy.Text;
+                _btnUpdate.AccessibleName = _btnUpdate.Text;
                 _btnAdd.AccessibleName = _btnAdd.Text;
                 _btnSync.AccessibleName = _btnSync.Text;
                 _btnPlugin.AccessibleName = _btnPlugin.Text;
@@ -858,9 +883,8 @@ namespace AntigravitySwitcher
 
         private void TogglePrivacyMode()
         {
-            ReloadConfigIfChangedOnDisk(false);
-            _config.PrivacyMode = !_config.PrivacyMode;
-            SaveConfigAndTrack(true);
+            bool nextPrivacy = !_config.PrivacyMode;
+            MutateConfigLocked(cfg => { cfg.PrivacyMode = nextPrivacy; }, true);
 
             _btnPrivacy.Text = _config.PrivacyMode ? I18n.T("نمایش ایمیل", "Show Emails") : I18n.T("مخفی‌سازی", "Hide Emails");
             _btnPrivacy.AccessibleName = _btnPrivacy.Text;
@@ -870,6 +894,123 @@ namespace AntigravitySwitcher
             _btnPrivacy.TextColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.TextSecondary;
 
             RefreshProfilesUi(true);
+        }
+
+        private void UpdateCheckButtonAppearance()
+        {
+            _btnUpdate.RtlText = I18n.IsRtl;
+            _btnUpdate.Enabled = !_isCheckingUpdate;
+            if (_isCheckingUpdate)
+            {
+                _btnUpdate.Text = I18n.T("در حال بررسی…", "Checking…");
+                _btnUpdate.FillColor = Theme.BgSurface;
+                _btnUpdate.HoverFillColor = Theme.BgCardHover;
+                _btnUpdate.BorderColor = Theme.BorderStrong;
+                _btnUpdate.TextColor = Theme.TextSecondary;
+            }
+            else if (_availableUpdate != null && _availableUpdate.IsUpdateAvailable)
+            {
+                _btnUpdate.Text = I18n.T("آپدیت v", "Update v") + _availableUpdate.LatestVersion;
+                _btnUpdate.FillColor = Theme.AccentGreenBg;
+                _btnUpdate.HoverFillColor = Theme.BgCardHover;
+                _btnUpdate.BorderColor = Theme.AccentGreen;
+                _btnUpdate.TextColor = Theme.AccentGreen;
+            }
+            else
+            {
+                _btnUpdate.Text = I18n.T("بررسی آپدیت", "Check Update");
+                _btnUpdate.FillColor = Theme.BgSurface;
+                _btnUpdate.HoverFillColor = Theme.BgCardHover;
+                _btnUpdate.BorderColor = Theme.Border;
+                _btnUpdate.TextColor = Theme.TextSecondary;
+            }
+            _btnUpdate.AccessibleName = _btnUpdate.Text;
+            _btnUpdate.Invalidate();
+        }
+
+        private void CheckForUpdatesAsync()
+        {
+            if (_isCheckingUpdate) return;
+            if (_availableUpdate != null && _availableUpdate.IsUpdateAvailable)
+            {
+                using (var dlg = new UpdateDialog(_availableUpdate))
+                {
+                    dlg.ShowDialog(this);
+                }
+                return;
+            }
+
+            _isCheckingUpdate = true;
+            UpdateCheckButtonAppearance();
+            string currentVer = Program.GetAppVersion();
+
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string err = null;
+                UpdateInfo info = null;
+                try
+                {
+                    info = UpdateChecker.CheckForUpdates(currentVer, out err);
+                }
+                catch (Exception ex)
+                {
+                    err = ex.Message;
+                }
+                finally
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        try
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                _isCheckingUpdate = false;
+                                if (info != null && info.IsUpdateAvailable)
+                                {
+                                    _availableUpdate = info;
+                                    UpdateCheckButtonAppearance();
+                                    using (var dlg = new UpdateDialog(info))
+                                    {
+                                        dlg.ShowDialog(Visible ? (IWin32Window)this : null);
+                                    }
+                                }
+                                else if (info != null)
+                                {
+                                    _availableUpdate = null;
+                                    UpdateCheckButtonAppearance();
+                                    ModernDialog.ShowInfo(
+                                        Visible ? (IWin32Window)this : null,
+                                        I18n.T("بررسی آپدیت", "Check for Updates"),
+                                        I18n.T(
+                                            "شما از آخرین نسخهٔ منتشرشده (v" + currentVer + ") استفاده می‌کنید.",
+                                            "You are running the latest version (v" + currentVer + ")."
+                                        ),
+                                        ModernDialogKind.Success
+                                    );
+                                }
+                                else
+                                {
+                                    UpdateCheckButtonAppearance();
+                                    ModernDialog.ShowInfo(
+                                        Visible ? (IWin32Window)this : null,
+                                        I18n.T("بررسی آپدیت", "Check for Updates"),
+                                        err ?? I18n.T("بررسی آپدیت ناموفق بود.", "Failed to check for updates."),
+                                        ModernDialogKind.Warning
+                                    );
+                                }
+                            }));
+                        }
+                        catch
+                        {
+                            _isCheckingUpdate = false;
+                        }
+                    }
+                    else
+                    {
+                        _isCheckingUpdate = false;
+                    }
+                }
+            });
         }
 
         private string ComputeCardsSignature()
@@ -896,9 +1037,12 @@ namespace AntigravitySwitcher
 
         private void RefreshProfilesUi(bool forceRebuild)
         {
-            if (_store.RefreshAccountEmails(_config))
+            if (!_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing())
             {
-                _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
+                if (_store.RefreshAccountEmailsLocked(ref _config, ProfileStore.GetDefaultAntigravityDataDir(), 200))
+                {
+                    _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
+                }
             }
             UpdateKpiCards();
             RebuildTrayMenu();
@@ -1108,10 +1252,14 @@ namespace AntigravitySwitcher
             }
 
             _trayMenu.Items.Add(new ToolStripSeparator());
+            var updateItem = new ToolStripMenuItem(I18n.T("بررسی آپدیت…", "Check for Updates…"));
+            updateItem.Click += (s, e) => CheckForUpdatesAsync();
+            _trayMenu.Items.Add(updateItem);
             var exitItem = new ToolStripMenuItem(I18n.T("خروج کامل", "Exit"));
             exitItem.ForeColor = Theme.AccentRed;
             exitItem.Click += (s, e) =>
             {
+                if (!ConfirmExitIfBusy()) return;
                 _allowExit = true;
                 _trayIcon.Visible = false;
                 Application.Exit();
@@ -1119,13 +1267,31 @@ namespace AntigravitySwitcher
             _trayMenu.Items.Add(exitItem);
         }
 
+        private bool ConfirmExitIfBusy()
+        {
+            if (!_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing()) return true;
+            IWin32Window dlgOwner = Visible ? (IWin32Window)this : null;
+            return ModernDialog.ShowConfirm(
+                dlgOwner,
+                I18n.T("عملیات در حال انجام", "Operation in Progress"),
+                I18n.T(
+                    "یک عملیات سوییچ اکانت یا همگام‌سازی سهمیه هم‌اکنون در حال اجرا است. خروج فوری ممکن است عملیات را نیمه‌تمام بگذارد.\n\nآیا مطمئن هستید که می‌خواهید خارج شوید؟",
+                    "An account switch or quota sync is currently running. Exiting now may interrupt the operation.\n\nExit anyway?"
+                ),
+                ModernDialogKind.Warning,
+                I18n.T("خروج", "Exit Anyway"),
+                I18n.T("صبر کن", "Wait"),
+                true
+            );
+        }
+
         private void AddProfile()
         {
             try
             {
-                ReloadConfigIfChangedOnDisk(false);
-                ProfileItem added = _store.AddBlankProfile(_config);
-                _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
+                ProfileItem added = null;
+                if (!MutateConfigLocked(cfg => { added = _store.AddBlankProfile(cfg); }, true) || added == null)
+                    return;
                 RefreshProfilesUi(true);
 
                 bool switchNow = ModernDialog.ShowConfirm(
@@ -1159,9 +1325,8 @@ namespace AntigravitySwitcher
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 try
                 {
-                    ReloadConfigIfChangedOnDisk(false);
-                    _store.UpdateProfile(_config, p.Id, p.Name, dlg.ProfileNote, dlg.ProfileColorHex);
-                    _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
+                    if (!MutateConfigLocked(cfg => { _store.UpdateProfile(cfg, p.Id, p.Name, dlg.ProfileNote, dlg.ProfileColorHex); }, true))
+                        return;
                     RefreshProfilesUi(true);
                 }
                 catch (Exception ex)
@@ -1194,9 +1359,8 @@ namespace AntigravitySwitcher
 
             try
             {
-                ReloadConfigIfChangedOnDisk(false);
-                _store.RemoveProfileFromList(_config, p.Id, false);
-                _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
+                if (!MutateConfigLocked(cfg => { _store.RemoveProfileFromList(cfg, p.Id, false); }, true))
+                    return;
                 RefreshProfilesUi(true);
             }
             catch (Exception ex)
@@ -1740,9 +1904,7 @@ namespace AntigravitySwitcher
                                     "Antigravity.exe|Antigravity.exe|Executables (*.exe)|*.exe");
                 if (ofd.ShowDialog(this) != DialogResult.OK) return;
 
-                ReloadConfigIfChangedOnDisk(false);
-                _config.AntigravityExePath = ofd.FileName;
-                if (SaveConfigAndTrack(true))
+                if (MutateConfigLocked(cfg => { cfg.AntigravityExePath = ofd.FileName; }, true))
                 {
                     RefreshProfilesUi(true);
                 }
@@ -1766,6 +1928,11 @@ namespace AntigravitySwitcher
                 ShowInTaskbar = false;
                 _trayIcon.ShowBalloonTip(2000, "Antigravity Switcher",
                     I18n.T("برنامه در System Tray فعال است.", "Running in the System Tray."), ToolTipIcon.Info);
+                return;
+            }
+            if (!_allowExit && e.CloseReason == CloseReason.UserClosing && !ConfirmExitIfBusy())
+            {
+                e.Cancel = true;
                 return;
             }
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;

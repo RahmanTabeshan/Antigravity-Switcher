@@ -121,13 +121,32 @@ namespace AntigravitySwitcher
 
         internal static bool RecoverPendingQuotaSwapUnderLock(ProfileStore store)
         {
+            return RecoverPendingQuotaSwapUnderLock(
+                store,
+                CredentialVault.ApplyLiveCredentials,
+                ProfileStore.GetDefaultAntigravityDataDir()
+            );
+        }
+
+        internal static bool RecoverPendingQuotaSwapUnderLock(
+            ProfileStore store,
+            Action<List<CredentialEntry>> applyLive,
+            string defaultSystemDataDir)
+        {
             string journalPath = GetPendingJournalPath(store);
             if (!File.Exists(journalPath)) return false;
             List<CredentialEntry> entries = null;
             try
             {
                 entries = CredentialVault.LoadSnapshotFile(journalPath);
-                CredentialVault.ApplyLiveCredentials(entries);
+                applyLive(entries);
+                // Persist default app_storage.json marker BEFORE deleting pending journal
+                // so a killed QuotaSwap never overwrites default.AccountEmail on next startup.
+                DateTime afterUtc = GetDefaultAppStorageWriteTimeUtc(defaultSystemDataDir);
+                if (afterUtc != DateTime.MinValue)
+                {
+                    PersistQuotaSwapMarker(store, afterUtc);
+                }
                 TryDeleteFile(journalPath);
                 Program.LogStep("QuotaSwap RECOVERED from pending journal");
                 return true;
@@ -156,9 +175,15 @@ namespace AntigravitySwitcher
 
         private static DateTime GetDefaultAppStorageWriteTimeUtc()
         {
+            return GetDefaultAppStorageWriteTimeUtc(ProfileStore.GetDefaultAntigravityDataDir());
+        }
+
+        private static DateTime GetDefaultAppStorageWriteTimeUtc(string defaultSystemDataDir)
+        {
             try
             {
-                string path = Path.Combine(ProfileStore.GetDefaultAntigravityDataDir(), "app_storage.json");
+                if (string.IsNullOrWhiteSpace(defaultSystemDataDir)) return DateTime.MinValue;
+                string path = Path.Combine(defaultSystemDataDir, "app_storage.json");
                 return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
             }
             catch

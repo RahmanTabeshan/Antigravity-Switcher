@@ -158,7 +158,51 @@ namespace AntigravitySwitcher
         /// </summary>
         public bool RefreshAccountEmails(SwitcherConfig config)
         {
-            return RefreshAccountEmails(config, GetDefaultAntigravityDataDir());
+            SwitcherConfig updated = config;
+            return RefreshAccountEmailsLocked(ref updated, GetDefaultAntigravityDataDir(), 250);
+        }
+
+        public bool RefreshAccountEmailsLocked(ref SwitcherConfig config, string defaultSystemDataDir, int lockTimeoutMs)
+        {
+            if (config == null || config.Profiles == null) return false;
+            // Fast pre-check without writing so read-only / idle ticks avoid unnecessary locks
+            Dictionary<string, string> pendingEmails = DetectAccountEmailUpdates(config, defaultSystemDataDir);
+            if (pendingEmails.Count == 0) return false;
+
+            using (FileLockHandle lockHandle = ProcessGuard.AcquireLock(_lockPath, lockTimeoutMs))
+            {
+                if (lockHandle == null) return false;
+                SwitcherConfig latest = TryReloadExisting() ?? config;
+                lock (_syncRoot)
+                {
+                    Dictionary<string, string> verifiedUpdates = DetectAccountEmailUpdates(latest, defaultSystemDataDir);
+                    bool changed = false;
+                    foreach (ProfileItem p in latest.Profiles)
+                    {
+                        if (p == null) continue;
+                        string newEmail;
+                        if (verifiedUpdates.TryGetValue(p.Id, out newEmail) &&
+                            !string.Equals(p.AccountEmail, newEmail, StringComparison.Ordinal))
+                        {
+                            p.AccountEmail = newEmail;
+                            changed = true;
+                        }
+                    }
+                    if (changed)
+                    {
+                        try
+                        {
+                            SaveAtomic(latest);
+                            config = latest;
+                        }
+                        catch
+                        {
+                            return false;
+                        }
+                    }
+                    return changed;
+                }
+            }
         }
 
         public bool RefreshAccountEmails(SwitcherConfig config, string defaultSystemDataDir)
@@ -166,65 +210,111 @@ namespace AntigravitySwitcher
             if (config == null || config.Profiles == null) return false;
             lock (_syncRoot)
             {
+                Dictionary<string, string> updates = DetectAccountEmailUpdates(config, defaultSystemDataDir);
                 bool changed = false;
-                bool quotaSwapActive = QuotaService.IsQuotaSwapInProgress || QuotaService.HasPendingJournal(this);
-                DateTime quotaSwapTouchedUtc = QuotaService.GetEffectiveQuotaSwapDefaultStorageWriteUtc(this);
-
                 foreach (ProfileItem p in config.Profiles)
                 {
                     if (p == null) continue;
-                    bool isActive = string.Equals(p.Id, config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
-                    bool hasKnownEmail = !string.IsNullOrWhiteSpace(p.AccountEmail);
-
-                    // 1. External CLI tools (e.g. agy.exe) always write into the default system app_storage.json.
-                    //    Never read it for the default profile unless the default profile is actually active.
-                    if (p.IsDefaultSystemProfile && !isActive) continue;
-
-                    // 2. Never overwrite an already-known display email for any inactive profile.
-                    if (hasKnownEmail && !isActive) continue;
-
-                    // 3. Never trust default app_storage.json while QuotaSwap is running.
-                    if (p.IsDefaultSystemProfile && quotaSwapActive) continue;
-
-                    string dataDir = p.IsDefaultSystemProfile ? defaultSystemDataDir : GetProfileDataDir(p);
-                    DateTime storageWriteUtc;
-                    string email = ReadLastLoginUsername(dataDir, out storageWriteUtc);
-                    if (string.IsNullOrWhiteSpace(email)) continue;
-
-                    // 4. Ignore default app_storage.json writes made by QuotaSwap or stale from before switching back.
-                    if (p.IsDefaultSystemProfile)
+                    string newEmail;
+                    if (updates.TryGetValue(p.Id, out newEmail) &&
+                        !string.Equals(p.AccountEmail, newEmail, StringComparison.Ordinal))
                     {
-                        if (quotaSwapTouchedUtc != DateTime.MinValue && storageWriteUtc == quotaSwapTouchedUtc)
-                        {
-                            continue;
-                        }
-                        if (hasKnownEmail && !string.IsNullOrWhiteSpace(p.LastUsedAt))
-                        {
-                            DateTime lastUsedUtc;
-                            if (DateTime.TryParse(
-                                    p.LastUsedAt,
-                                    System.Globalization.CultureInfo.InvariantCulture,
-                                    System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal,
-                                    out lastUsedUtc) &&
-                                storageWriteUtc < lastUsedUtc)
-                            {
-                                continue;
-                            }
-                        }
-                    }
-
-                    if (!string.Equals(p.AccountEmail, email, StringComparison.Ordinal))
-                    {
-                        p.AccountEmail = email;
+                        p.AccountEmail = newEmail;
                         changed = true;
                     }
                 }
-
                 if (changed)
                 {
                     try { SaveAtomic(config); } catch { }
                 }
                 return changed;
+            }
+        }
+
+        private Dictionary<string, string> DetectAccountEmailUpdates(SwitcherConfig config, string defaultSystemDataDir)
+        {
+            var updates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (config == null || config.Profiles == null) return updates;
+
+            bool quotaSwapActive = QuotaService.IsQuotaSwapInProgress || QuotaService.HasPendingJournal(this);
+            DateTime quotaSwapTouchedUtc = QuotaService.GetEffectiveQuotaSwapDefaultStorageWriteUtc(this);
+
+            foreach (ProfileItem p in config.Profiles)
+            {
+                if (p == null) continue;
+                bool isActive = string.Equals(p.Id, config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
+                bool hasKnownEmail = !string.IsNullOrWhiteSpace(p.AccountEmail);
+
+                // 1. External CLI tools (e.g. agy.exe) always write into the default system app_storage.json.
+                //    Never read it for the default profile unless the default profile is actually active.
+                if (p.IsDefaultSystemProfile && !isActive) continue;
+
+                // 2. Never overwrite an already-known display email for any inactive profile.
+                if (hasKnownEmail && !isActive) continue;
+
+                // 3. Never trust default app_storage.json while QuotaSwap is running or pending recovery.
+                if (p.IsDefaultSystemProfile && quotaSwapActive) continue;
+
+                string dataDir = p.IsDefaultSystemProfile ? defaultSystemDataDir : GetProfileDataDir(p);
+                DateTime storageWriteUtc;
+                string email = ReadLastLoginUsername(dataDir, out storageWriteUtc);
+                if (string.IsNullOrWhiteSpace(email)) continue;
+
+                // 4. Ignore default app_storage.json writes made by QuotaSwap or stale from before switching back.
+                if (p.IsDefaultSystemProfile)
+                {
+                    if (quotaSwapTouchedUtc != DateTime.MinValue && storageWriteUtc == quotaSwapTouchedUtc)
+                    {
+                        continue;
+                    }
+                    if (hasKnownEmail && !string.IsNullOrWhiteSpace(p.LastUsedAt))
+                    {
+                        DateTime lastUsedUtc;
+                        if (DateTime.TryParse(
+                                p.LastUsedAt,
+                                System.Globalization.CultureInfo.InvariantCulture,
+                                System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal,
+                                out lastUsedUtc) &&
+                            storageWriteUtc < lastUsedUtc)
+                        {
+                            continue;
+                        }
+                    }
+                }
+
+                if (!string.Equals(p.AccountEmail, email, StringComparison.Ordinal))
+                {
+                    updates[p.Id] = email;
+                }
+            }
+            return updates;
+        }
+
+        public bool MutateConfigLocked(Action<SwitcherConfig> mutator, int lockTimeoutMs, out SwitcherConfig updatedConfig, out string errorMessage)
+        {
+            updatedConfig = null;
+            errorMessage = null;
+            if (mutator == null) throw new ArgumentNullException("mutator");
+            using (FileLockHandle lockHandle = ProcessGuard.AcquireLock(_lockPath, lockTimeoutMs))
+            {
+                if (lockHandle == null)
+                {
+                    errorMessage = I18n.T(
+                        "یک عملیات دیگر در حال انجام است. چند ثانیه بعد دوباره تلاش کنید.",
+                        "Another operation is currently in progress. Please try again in a few seconds."
+                    );
+                    return false;
+                }
+                SwitcherConfig latest = TryReloadExisting();
+                if (latest == null)
+                {
+                    errorMessage = I18n.T("فایل تنظیمات قابل خواندن نبود.", "Could not read profiles.json.");
+                    return false;
+                }
+                mutator(latest);
+                SaveAtomic(latest);
+                updatedConfig = latest;
+                return true;
             }
         }
 

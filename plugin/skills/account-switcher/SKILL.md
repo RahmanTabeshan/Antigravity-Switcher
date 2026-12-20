@@ -11,4 +11,4 @@ Available MCP tools:
 - `open_account_switcher`: Opens the compact Account Switcher shortcut view in the side pane or sidebar.
 - `open_switcher`: Launches the native `Antigravity Switcher.exe` desktop window.
 - `list_accounts`: Lists saved account emails, active status, and cached quota percentages (no secrets).
-- `switch_account`: Triggers `Antigravity Switcher.exe --switch <id>` as a detached process so the standalone app safely closes Antigravity, swaps DPAPI credentials, and relaunches the chosen profile. Always confirm with the user before calling `switch_account`.
+- `switch_account`: Triggers `Antigravity Switcher.exe --switch <id> --from-plugin` as a detached process so the standalone app always prompts the user for confirmation (even when Antigravity is closed), safely closes Antigravity if running, swaps DPAPI credentials, and relaunches the chosen profile. Always confirm with the user before calling `switch_account`.

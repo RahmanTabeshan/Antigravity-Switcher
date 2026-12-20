@@ -139,7 +139,7 @@ namespace AntigravitySwitcher
                             {
                                 belongsToAntigravity = true;
                             }
-                            else if (path.IndexOf("\\antigravity\\", StringComparison.OrdinalIgnoreCase) >= 0)
+                            else if (path.IndexOf("\\antigravity\\resources\\", StringComparison.OrdinalIgnoreCase) >= 0)
                             {
                                 belongsToAntigravity = true;
                             }

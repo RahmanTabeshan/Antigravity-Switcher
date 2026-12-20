@@ -155,6 +155,12 @@ namespace AntigravitySwitcher
             }
         }
 
+        private static string OneLine(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            return text.Replace("\r", " ").Replace("\n", " ").Replace("\t", " ").Trim();
+        }
+
         [DllImport("kernel32.dll")]
         private static extern bool AttachConsole(int dwProcessId);
 
@@ -216,7 +222,6 @@ namespace AntigravitySwitcher
             QuotaService.RecoverPendingQuotaSwap(store);
             string warning;
             SwitcherConfig config = store.Load(out warning);
-            store.RefreshAccountEmails(config);
 
             Theme.EnsureFontsLoaded();
             I18n.SetLanguage(config.Language);
@@ -271,7 +276,7 @@ namespace AntigravitySwitcher
                     string langErr;
                     if (!UpdateLanguageAtomic(store, rawLang, out langErr))
                     {
-                        Console.WriteLine("ERROR: " + (langErr ?? "Failed to update language."));
+                        Console.WriteLine("ERROR: " + OneLine(langErr ?? "Failed to update language."));
                         return 1;
                     }
                     Console.WriteLine("OK\t" + rawLang);
@@ -292,13 +297,13 @@ namespace AntigravitySwitcher
                     QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(store, config.ActiveProfileId, target.Id, out error);
                     if (snap == null)
                     {
-                        Console.WriteLine("ERROR: " + (error ?? "Unknown error"));
+                        Console.WriteLine("ERROR: " + OneLine(error ?? "Unknown error"));
                         return 1;
                     }
                     string mergeErr;
                     if (!MergeQuotaSnapshot(store, target.Id, snap, out mergeErr))
                     {
-                        Console.WriteLine("ERROR: " + (mergeErr ?? "Failed to save quota"));
+                        Console.WriteLine("ERROR: " + OneLine(mergeErr ?? "Failed to save quota"));
                         return 1;
                     }
                     Console.WriteLine(target.Id + "\t" + QuotaService.FormatShortSummary(snap));
@@ -328,12 +333,12 @@ namespace AntigravitySwitcher
                             }
                             else
                             {
-                                Console.WriteLine("SKIP\t" + targetId + "\t" + (mergeErr ?? ""));
+                                Console.WriteLine("SKIP\t" + targetId + "\t" + OneLine(mergeErr ?? ""));
                             }
                         }
                         else
                         {
-                            Console.WriteLine("SKIP\t" + targetId + "\t" + (error ?? ""));
+                            Console.WriteLine("SKIP\t" + targetId + "\t" + OneLine(error ?? ""));
                         }
                     }
                     return okCount > 0 ? 0 : 1;
@@ -348,7 +353,22 @@ namespace AntigravitySwitcher
                         PrintUsage();
                         return 1;
                     }
-                    bool fromPlugin = args.Length >= 3 && string.Equals(args[2].Trim(), "--from-plugin", StringComparison.OrdinalIgnoreCase);
+                    bool fromPlugin = false;
+                    if (args.Length >= 3)
+                    {
+                        if (args.Length == 3 && string.Equals(args[2].Trim(), "--from-plugin", StringComparison.OrdinalIgnoreCase))
+                        {
+                            fromPlugin = true;
+                        }
+                        else
+                        {
+                            AttachConsole(-1);
+                            string badArg = args.Length > 3 ? args[3] : args[2];
+                            Console.WriteLine("ERROR: Unknown option: " + badArg);
+                            PrintUsage();
+                            return 1;
+                        }
+                    }
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     string targetId = args[1].Trim();
@@ -383,17 +403,17 @@ namespace AntigravitySwitcher
         {
             Console.WriteLine("Antigravity Switcher v" + GetAppVersion());
             Console.WriteLine("Usage: Antigravity Switcher.exe [option]");
-            Console.WriteLine("  --version, -v              Print app version");
-            Console.WriteLine("  --help, -h                 Show this help message");
-            Console.WriteLine("  --list                     List saved profiles");
-            Console.WriteLine("  --status                   Show Antigravity running status and active profile");
+            Console.WriteLine("  --version, -v                   Print app version");
+            Console.WriteLine("  --help, -h                      Show this help message");
+            Console.WriteLine("  --list                          List saved profiles");
+            Console.WriteLine("  --status                        Show Antigravity running status and active profile");
             Console.WriteLine("  --sync-quota [profile-id]       Refresh quota for one profile");
             Console.WriteLine("  --sync-all                      Refresh quota for all profiles");
             Console.WriteLine("  --set-language <fa|en>          Update UI language safely under lock");
             Console.WriteLine("  --switch <id> [--from-plugin]   Safely switch to a profile");
             Console.WriteLine("  --tray                          Start minimized in the System Tray");
-            Console.WriteLine("  --install-plugin           Install optional Antigravity shortcut plugin");
-            Console.WriteLine("  --uninstall-plugin         Remove optional Antigravity shortcut plugin");
+            Console.WriteLine("  --install-plugin                Install optional Antigravity shortcut plugin");
+            Console.WriteLine("  --uninstall-plugin              Remove optional Antigravity shortcut plugin");
         }
 
         private static int RunGui(ProfileStore store, SwitcherConfig config, string warning, bool startInTray)
@@ -430,6 +450,7 @@ namespace AntigravitySwitcher
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                store.RefreshAccountEmailsLocked(ref config, ProfileStore.GetDefaultAntigravityDataDir(), 500);
                 Application.Run(new MainForm(store, config, warning, startInTray));
                 return 0;
             }

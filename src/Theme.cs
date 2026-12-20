@@ -437,10 +437,10 @@ namespace AntigravitySwitcher
                 return I18n.IsEnglish ? (mins + "m ago") : (mins + " دقیقه پیش");
             }
             if (diff.TotalHours < 24 && local.Date == DateTime.Now.Date)
-                return I18n.T("امروز ", "Today ") + local.ToString("HH:mm");
+                return I18n.T("امروز ", "Today ") + local.ToString("HH:mm", CultureInfo.InvariantCulture);
             if ((DateTime.Now.Date - local.Date).TotalDays == 1)
-                return I18n.T("دیروز ", "Yesterday ") + local.ToString("HH:mm");
-            return local.ToString("yyyy/MM/dd");
+                return I18n.T("دیروز ", "Yesterday ") + local.ToString("HH:mm", CultureInfo.InvariantCulture);
+            return local.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture);
         }
 
         public static Bitmap CreateAppEmblem(int size)

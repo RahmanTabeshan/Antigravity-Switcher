@@ -7,17 +7,83 @@ using System.Windows.Forms;
 
 namespace AntigravitySwitcher
 {
+    internal sealed class ColorSwatchControl : Control
+    {
+        public string ColorHex { get; set; }
+        public bool Selected { get; set; }
+
+        public ColorSwatchControl()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor |
+                     ControlStyles.Selectable, true);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+            TabStop = true;
+            AccessibleRole = AccessibleRole.RadioButton;
+            Size = new Size(28, 28);
+        }
+
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                OnClick(EventArgs.Empty);
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color c = Theme.ParseHex(ColorHex, Theme.AccentBlue);
+            Color ringColor = Theme.IsDark ? Color.White : Theme.TextPrimary;
+
+            if (Focused)
+            {
+                using (var focusPen = new Pen(Theme.AccentCyan, 1.5f))
+                {
+                    g.DrawEllipse(focusPen, 0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+                }
+            }
+
+            if (Selected)
+            {
+                using (var ring = new Pen(ringColor, 2f))
+                {
+                    g.DrawEllipse(ring, 3, 3, Width - 6, Height - 6);
+                }
+                using (var b = new SolidBrush(c))
+                {
+                    g.FillEllipse(b, 6, 6, Width - 12, Height - 12);
+                }
+            }
+            else
+            {
+                using (var b = new SolidBrush(c))
+                {
+                    g.FillEllipse(b, 4, 4, Width - 8, Height - 8);
+                }
+            }
+        }
+    }
+
     internal sealed class ProfileEditDialog : Form
     {
         private readonly TextBox _noteBox;
         private string _selectedColor;
-        private readonly List<Panel> _swatches = new List<Panel>();
+        private readonly List<ColorSwatchControl> _swatches = new List<ColorSwatchControl>();
 
         public string ProfileNote { get { return _noteBox.Text.Trim(); } }
         public string ProfileColorHex { get { return _selectedColor; } }
 
         public ProfileEditDialog(ProfileItem profile, bool privacyMode)
         {
+            if (profile == null) throw new ArgumentNullException("profile");
             _selectedColor = string.IsNullOrWhiteSpace(profile.ColorHex) ? Theme.PaletteHexes[0] : profile.ColorHex;
 
             Text = I18n.T("شخصی‌سازی پروفایل", "Customize Profile");
@@ -117,21 +183,22 @@ namespace AntigravitySwitcher
             for (int i = 0; i < Theme.PaletteHexes.Length; i++)
             {
                 string hex = Theme.PaletteHexes[i];
-                var swatch = new Panel
+                var swatch = new ColorSwatchControl
                 {
-                    Size = new Size(28, 28),
                     Location = new Point(startX + (i * stepX), 178),
-                    Cursor = Cursors.Hand,
-                    Tag = hex,
-                    BackColor = Color.Transparent,
-                    AccessibleName = hex
+                    ColorHex = hex,
+                    Selected = string.Equals(hex, _selectedColor, StringComparison.OrdinalIgnoreCase),
+                    AccessibleName = I18n.T("رنگ کارت ", "Card color ") + hex
                 };
-                Theme.EnableDoubleBuffering(swatch);
-                swatch.Paint += DrawSwatch;
                 swatch.Click += (s, e) =>
                 {
-                    _selectedColor = (string)((Panel)s).Tag;
-                    foreach (Panel sw in _swatches) sw.Invalidate();
+                    var picked = (ColorSwatchControl)s;
+                    _selectedColor = picked.ColorHex;
+                    foreach (ColorSwatchControl sw in _swatches)
+                    {
+                        sw.Selected = string.Equals(sw.ColorHex, _selectedColor, StringComparison.OrdinalIgnoreCase);
+                        sw.Invalidate();
+                    }
                 };
                 _swatches.Add(swatch);
                 Controls.Add(swatch);
@@ -167,42 +234,13 @@ namespace AntigravitySwitcher
             AcceptButton = btnSave;
             CancelButton = btnCancel;
         }
-
-        private void DrawSwatch(object sender, PaintEventArgs e)
-        {
-            var sw = (Panel)sender;
-            string hex = (string)sw.Tag;
-            bool selected = string.Equals(hex, _selectedColor, StringComparison.OrdinalIgnoreCase);
-
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            Color c = Theme.ParseHex(hex, Theme.AccentBlue);
-            if (selected)
-            {
-                using (var ring = new Pen(Color.White, 2f))
-                {
-                    g.DrawEllipse(ring, 2, 2, sw.Width - 4, sw.Height - 4);
-                }
-                using (var b = new SolidBrush(c))
-                {
-                    g.FillEllipse(b, 5, 5, sw.Width - 10, sw.Height - 10);
-                }
-            }
-            else
-            {
-                using (var b = new SolidBrush(c))
-                {
-                    g.FillEllipse(b, 4, 4, sw.Width - 8, sw.Height - 8);
-                }
-            }
-        }
     }
 
     internal sealed class QuotaDetailDialog : Form
     {
         public QuotaDetailDialog(ProfileItem profile, bool privacyMode)
         {
+            if (profile == null) throw new ArgumentNullException("profile");
             Text = I18n.T("سهمیه و مدل‌های در دسترس", "Quota & Available Models");
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -292,10 +330,12 @@ namespace AntigravitySwitcher
             {
                 foreach (QuotaGroup g in profile.Quota.Groups)
                 {
+                    if (g == null) continue;
+                    int bucketCount = g.Buckets != null ? g.Buckets.Count : 0;
                     var card = new QuotaGroupCard(g)
                     {
                         Location = new Point(20, y),
-                        Size = new Size(462, 54 + (g.Buckets.Count * 46))
+                        Size = new Size(462, 54 + (bucketCount * 46))
                     };
                     content.Controls.Add(card);
                     y += card.Height + 12;
@@ -407,8 +447,10 @@ namespace AntigravitySwitcher
 
                 int y = 52;
                 bool rtl = I18n.IsRtl;
+                if (_group.Buckets == null) return;
                 foreach (QuotaBucket b in _group.Buckets)
                 {
+                    if (b == null) continue;
                     double frac = Math.Max(0, Math.Min(1, b.RemainingFraction));
                     int pct = b.RemainingFraction >= 0 ? (int)Math.Round(frac * 100.0) : 0;
                     Color fillColor = Theme.QuotaColor(frac);
@@ -826,6 +868,249 @@ namespace AntigravitySwitcher
             }
             catch
             {
+            }
+        }
+    }
+
+    internal sealed class UpdateDialog : Form
+    {
+        public UpdateDialog(UpdateInfo info)
+        {
+            if (info == null) throw new ArgumentNullException("info");
+            bool rtl = I18n.IsRtl;
+
+            Text = I18n.T("به‌روزرسانی برنامه", "Software Update");
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            BackColor = Theme.BgWindow;
+            ForeColor = Theme.TextPrimary;
+            ClientSize = new Size(520, 410);
+            Font = Theme.CreateFont(9.5f, FontStyle.Regular);
+            RightToLeft = RightToLeft.No;
+            RightToLeftLayout = false;
+
+            Load += (s, e) => Theme.ApplyDarkTitleBar(this);
+
+            var header = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 76,
+                BackColor = Theme.BgHeader
+            };
+            header.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Theme.Border))
+                {
+                    e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
+                }
+            };
+
+            var lblTitle = new Label
+            {
+                Text = I18n.T(
+                    "نسخهٔ جدید v" + info.LatestVersion + " منتشر شده است!",
+                    "New version v" + info.LatestVersion + " is available!"
+                ),
+                Location = new Point(22, 14),
+                Size = new Size(476, 26),
+                Font = Theme.CreateFont(11.5f, FontStyle.Bold),
+                ForeColor = Theme.AccentGreen,
+                RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+
+            var lblVersions = new Label
+            {
+                Text = I18n.T(
+                    "نسخهٔ فعلی: v" + info.CurrentVersion + "  ←  نسخهٔ جدید: v" + info.LatestVersion,
+                    "Current: v" + info.CurrentVersion + "  →  Latest: v" + info.LatestVersion
+                ),
+                Location = new Point(22, 42),
+                Size = new Size(476, 22),
+                Font = Theme.CreateFont(8.8f, FontStyle.Regular),
+                ForeColor = Theme.TextSecondary,
+                RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            header.Controls.Add(lblTitle);
+            header.Controls.Add(lblVersions);
+
+            var body = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Theme.BgWindow,
+                Padding = new Padding(22, 14, 22, 12)
+            };
+
+            var lblNotes = new Label
+            {
+                Text = I18n.T("تغییرات این نسخه:", "Release notes:"),
+                Location = new Point(22, 12),
+                Size = new Size(476, 22),
+                Font = Theme.CreateFont(9f, FontStyle.Bold),
+                ForeColor = Theme.TextSecondary,
+                RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+
+            var notesFrame = new Panel
+            {
+                Location = new Point(22, 38),
+                Size = new Size(476, 222),
+                BackColor = Theme.BgInput,
+                Padding = new Padding(10, 8, 10, 8)
+            };
+            notesFrame.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Theme.BorderStrong))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, notesFrame.Width - 1, notesFrame.Height - 1);
+                }
+            };
+
+            var notesBox = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Multiline = true,
+                ReadOnly = true,
+                BorderStyle = BorderStyle.None,
+                ScrollBars = ScrollBars.Vertical,
+                BackColor = Theme.BgInput,
+                ForeColor = Theme.TextPrimary,
+                Font = Theme.CreateFont(8.8f, FontStyle.Regular),
+                Text = string.IsNullOrWhiteSpace(info.ReleaseNotes)
+                    ? I18n.T("جزئیات تغییرات در صفحهٔ GitHub Release موجود است.", "See the GitHub Release page for full details.")
+                    : info.ReleaseNotes,
+                AccessibleName = I18n.T("تغییرات نسخه", "Release notes")
+            };
+            notesFrame.Controls.Add(notesBox);
+            body.Controls.Add(lblNotes);
+            body.Controls.Add(notesFrame);
+
+            var footer = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 60,
+                BackColor = Theme.BgHeader
+            };
+            footer.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Theme.Border))
+                {
+                    e.Graphics.DrawLine(pen, 0, 0, footer.Width, 0);
+                }
+            };
+
+            int xCursor = rtl ? 20 : 500;
+            Action<ModernButton> placeBtn = (btn) =>
+            {
+                if (rtl)
+                {
+                    btn.Location = new Point(xCursor, 12);
+                    xCursor += btn.Width + 8;
+                }
+                else
+                {
+                    xCursor -= btn.Width;
+                    btn.Location = new Point(xCursor, 12);
+                    xCursor -= 8;
+                }
+                footer.Controls.Add(btn);
+            };
+
+            string setupSize = UpdateChecker.FormatFileSize(info.SetupSizeBytes);
+            string setupText = I18n.T("دانلود نصبی", "Download Setup") + (setupSize.Length > 0 ? " (" + setupSize + ")" : "");
+            if (!string.IsNullOrEmpty(info.SetupDownloadUrl))
+            {
+                var btnSetup = new ModernButton
+                {
+                    Text = setupText,
+                    Size = new Size(156, 36),
+                    FillColor = Theme.PrimaryGreenFill,
+                    HoverFillColor = Theme.PrimaryGreenHover,
+                    BorderColor = Theme.PrimaryGreenFill,
+                    TextColor = Color.White,
+                    Font = Theme.CreateFont(8.8f, FontStyle.Bold),
+                    CornerRadius = 9,
+                    RtlText = rtl
+                };
+                btnSetup.Click += (s, e) => OpenUrlSafe(info.SetupDownloadUrl);
+                placeBtn(btnSetup);
+                AcceptButton = btnSetup;
+            }
+
+            if (!string.IsNullOrEmpty(info.PortableDownloadUrl))
+            {
+                var btnPortable = new ModernButton
+                {
+                    Text = I18n.T("پرتابل", "Portable"),
+                    Size = new Size(92, 36),
+                    FillColor = Theme.BgSurface,
+                    HoverFillColor = Theme.BgCardHover,
+                    BorderColor = Theme.BorderStrong,
+                    TextColor = Theme.TextPrimary,
+                    Font = Theme.CreateFont(8.8f, FontStyle.Bold),
+                    CornerRadius = 9,
+                    RtlText = rtl
+                };
+                btnPortable.Click += (s, e) => OpenUrlSafe(info.PortableDownloadUrl);
+                placeBtn(btnPortable);
+            }
+
+            var btnPage = new ModernButton
+            {
+                Text = I18n.T("صفحهٔ انتشار", "Release Page"),
+                Size = new Size(112, 36),
+                FillColor = Theme.BgSurface,
+                HoverFillColor = Theme.BgCardHover,
+                BorderColor = Theme.BorderStrong,
+                TextColor = Theme.AccentCyan,
+                Font = Theme.CreateFont(8.6f, FontStyle.Bold),
+                CornerRadius = 9,
+                RtlText = rtl
+            };
+            btnPage.Click += (s, e) => OpenUrlSafe(info.ReleasePageUrl);
+            placeBtn(btnPage);
+            if (AcceptButton == null) AcceptButton = btnPage;
+
+            var btnClose = new ModernButton
+            {
+                Text = I18n.T("بستن", "Close"),
+                Size = new Size(76, 36),
+                FillColor = Theme.BgSurface,
+                HoverFillColor = Theme.BgCardHover,
+                BorderColor = Theme.Border,
+                TextColor = Theme.TextSecondary,
+                Font = Theme.CreateFont(8.6f, FontStyle.Bold),
+                CornerRadius = 9,
+                RtlText = rtl
+            };
+            btnClose.Click += (s, e) => Close();
+            placeBtn(btnClose);
+            CancelButton = btnClose;
+
+            Controls.Add(body);
+            Controls.Add(footer);
+            Controls.Add(header);
+        }
+
+        private void OpenUrlSafe(string url)
+        {
+            try
+            {
+                UpdateChecker.OpenTrustedUrl(url);
+            }
+            catch (Exception ex)
+            {
+                ModernDialog.ShowInfo(
+                    this,
+                    Text,
+                    I18n.T("بازکردن مرورگر ناموفق بود:\n", "Failed to open browser:\n") + ex.Message,
+                    ModernDialogKind.Error
+                );
             }
         }
     }

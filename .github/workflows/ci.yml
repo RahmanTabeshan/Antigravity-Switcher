@@ -49,4 +49,29 @@ jobs:
           if ($ver -ne $expected) {
             throw "Version mismatch: got '$ver', expected '$expected'"
           }
-          Write-Host "CLI --version verified: $ver"
+          & $exe --switch default --bad-flag | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            throw "Expected non-zero exit code for unknown extra flag on --switch"
+          }
+          Write-Host "CLI --version verified: $ver (and --switch extra flag rejected)"
+
+      - name: Compile Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = @(
+            (Get-Command 'iscc' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            throw "ISCC.exe not found after setup."
+          }
+          $ver = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
+          & $iscc "/DMyAppVersion=$ver" 'installer\AntigravitySwitcher.iss'
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compilation failed (exit $LASTEXITCODE)."
+          }
