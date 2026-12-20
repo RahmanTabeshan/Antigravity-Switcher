@@ -96,54 +96,57 @@ namespace AntigravitySwitcher
         public SwitcherConfig Load(out string warningMessage)
         {
             warningMessage = null;
-            EnsureDirectories();
-
-            if (!File.Exists(_configPath))
+            lock (_syncRoot)
             {
-                if (File.Exists(_backupPath))
+                EnsureDirectories();
+
+                if (!File.Exists(_configPath))
+                {
+                    if (File.Exists(_backupPath))
+                    {
+                        SwitcherConfig recovered = TryLoadFile(_backupPath);
+                        if (recovered != null)
+                        {
+                            warningMessage = I18n.T(
+                                "فایل تنظیمات اصلی پیدا نشد و از نسخهٔ پشتیبان بازیابی شد.",
+                                "Main config file was missing and has been restored from backup."
+                            );
+                            SaveAtomic(recovered);
+                            return Normalize(recovered);
+                        }
+                    }
+                    SwitcherConfig fresh = CreateDefaultConfig();
+                    SaveAtomic(fresh);
+                    return fresh;
+                }
+
+                SwitcherConfig config = TryLoadFile(_configPath);
+                if (config == null)
                 {
                     SwitcherConfig recovered = TryLoadFile(_backupPath);
                     if (recovered != null)
                     {
                         warningMessage = I18n.T(
-                            "فایل تنظیمات اصلی پیدا نشد و از نسخهٔ پشتیبان بازیابی شد.",
-                            "Main config file was missing and has been restored from backup."
+                            "فایل تنظیمات آسیب دیده بود و از آخرین نسخهٔ پشتیبان بازیابی شد.",
+                            "Config file was corrupted and has been restored from the latest backup."
                         );
                         SaveAtomic(recovered);
                         return Normalize(recovered);
                     }
-                }
-                SwitcherConfig fresh = CreateDefaultConfig();
-                SaveAtomic(fresh);
-                return fresh;
-            }
 
-            SwitcherConfig config = TryLoadFile(_configPath);
-            if (config == null)
-            {
-                SwitcherConfig recovered = TryLoadFile(_backupPath);
-                if (recovered != null)
-                {
+                    string corruptCopy = _configPath + ".corrupt." + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                    try { File.Copy(_configPath, corruptCopy, true); } catch { }
                     warningMessage = I18n.T(
-                        "فایل تنظیمات آسیب دیده بود و از آخرین نسخهٔ پشتیبان بازیابی شد.",
-                        "Config file was corrupted and has been restored from the latest backup."
+                        "فایل تنظیمات قابل خواندن نبود و یک تنظیمات پیش‌فرض جدید ساخته شد.",
+                        "Config file could not be read and a fresh default configuration was created."
                     );
-                    SaveAtomic(recovered);
-                    return Normalize(recovered);
+                    SwitcherConfig fresh = CreateDefaultConfig();
+                    SaveAtomic(fresh);
+                    return fresh;
                 }
 
-                string corruptCopy = _configPath + ".corrupt." + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-                try { File.Copy(_configPath, corruptCopy, true); } catch { }
-                warningMessage = I18n.T(
-                    "فایل تنظیمات قابل خواندن نبود و یک تنظیمات پیش‌فرض جدید ساخته شد.",
-                    "Config file could not be read and a fresh default configuration was created."
-                );
-                SwitcherConfig fresh = CreateDefaultConfig();
-                SaveAtomic(fresh);
-                return fresh;
+                return Normalize(config);
             }
-
-            return Normalize(config);
         }
 
         /// <summary>
@@ -279,27 +282,30 @@ namespace AntigravitySwitcher
 
         public bool RollbackFromBackup()
         {
-            if (!File.Exists(_backupPath)) return false;
-            SwitcherConfig backup = TryLoadFile(_backupPath);
-            if (backup == null) return false;
-            string tempPath = _configPath + ".rollback." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
+            lock (_syncRoot)
             {
-                File.Copy(_backupPath, tempPath, true);
-                if (File.Exists(_configPath))
+                if (!File.Exists(_backupPath)) return false;
+                SwitcherConfig backup = TryLoadFile(_backupPath);
+                if (backup == null) return false;
+                string tempPath = _configPath + ".rollback." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
                 {
-                    File.Replace(tempPath, _configPath, null, true);
+                    File.Copy(_backupPath, tempPath, true);
+                    if (File.Exists(_configPath))
+                    {
+                        File.Replace(tempPath, _configPath, null, true);
+                    }
+                    else
+                    {
+                        File.Move(tempPath, _configPath);
+                    }
+                    return true;
                 }
-                else
+                catch
                 {
-                    File.Move(tempPath, _configPath);
+                    TryDeleteFile(tempPath);
+                    return false;
                 }
-                return true;
-            }
-            catch
-            {
-                TryDeleteFile(tempPath);
-                return false;
             }
         }
 

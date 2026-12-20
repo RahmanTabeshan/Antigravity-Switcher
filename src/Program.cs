@@ -64,6 +64,57 @@ namespace AntigravitySwitcher
         [STAThread]
         private static int Main(string[] args)
         {
+            // Pure side-effect-free CLI commands run BEFORE touching profiles.json on disk
+            if (args != null && args.Length > 0)
+            {
+                string earlyCmd = args[0].Trim().ToLowerInvariant();
+                if (earlyCmd == "--version" || earlyCmd == "-v")
+                {
+                    AttachConsole(-1);
+                    Console.WriteLine(GetAppVersion());
+                    return 0;
+                }
+
+                if (earlyCmd == "--help" || earlyCmd == "-h")
+                {
+                    AttachConsole(-1);
+                    PrintUsage();
+                    return 0;
+                }
+
+                if (earlyCmd == "--install-plugin")
+                {
+                    AttachConsole(-1);
+                    try
+                    {
+                        PluginInstaller.Install(Application.ExecutablePath);
+                        Console.WriteLine("OK\t" + PluginInstaller.GetPluginDir());
+                        return 0;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine("ERROR: " + ex.Message);
+                        return 1;
+                    }
+                }
+
+                if (earlyCmd == "--uninstall-plugin")
+                {
+                    AttachConsole(-1);
+                    try
+                    {
+                        PluginInstaller.Uninstall();
+                        Console.WriteLine("OK");
+                        return 0;
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine("ERROR: " + ex.Message);
+                        return 1;
+                    }
+                }
+            }
+
             var store = new ProfileStore();
             string warning;
             SwitcherConfig config = store.Load(out warning);
@@ -76,13 +127,6 @@ namespace AntigravitySwitcher
             if (args != null && args.Length > 0)
             {
                 string cmd = args[0].Trim().ToLowerInvariant();
-                if (cmd == "--version" || cmd == "-v")
-                {
-                    AttachConsole(-1);
-                    Console.WriteLine(GetAppVersion());
-                    return 0;
-                }
-
                 if (cmd == "--list")
                 {
                     AttachConsole(-1);
@@ -157,40 +201,15 @@ namespace AntigravitySwitcher
                     return okCount > 0 ? 0 : 1;
                 }
 
-                if (cmd == "--install-plugin")
+                if (cmd == "--switch")
                 {
-                    AttachConsole(-1);
-                    try
+                    if (args.Length < 2 || string.IsNullOrWhiteSpace(args[1]))
                     {
-                        PluginInstaller.Install(Application.ExecutablePath);
-                        Console.WriteLine("OK\t" + PluginInstaller.GetPluginDir());
-                        return 0;
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine("ERROR: " + ex.Message);
+                        AttachConsole(-1);
+                        Console.WriteLine("ERROR: --switch requires a <profile-id> argument.");
+                        PrintUsage();
                         return 1;
                     }
-                }
-
-                if (cmd == "--uninstall-plugin")
-                {
-                    AttachConsole(-1);
-                    try
-                    {
-                        PluginInstaller.Uninstall();
-                        Console.WriteLine("OK");
-                        return 0;
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine("ERROR: " + ex.Message);
-                        return 1;
-                    }
-                }
-
-                if (cmd == "--switch" && args.Length >= 2)
-                {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     string targetId = args[1].Trim();
@@ -208,9 +227,33 @@ namespace AntigravitySwitcher
                 {
                     return RunGui(store, config, warning, true);
                 }
+
+                if (cmd.StartsWith("-"))
+                {
+                    AttachConsole(-1);
+                    Console.WriteLine("ERROR: Unknown option: " + args[0]);
+                    PrintUsage();
+                    return 1;
+                }
             }
 
             return RunGui(store, config, warning, false);
+        }
+
+        private static void PrintUsage()
+        {
+            Console.WriteLine("Antigravity Switcher v" + GetAppVersion());
+            Console.WriteLine("Usage: Antigravity Switcher.exe [option]");
+            Console.WriteLine("  --version, -v              Print app version");
+            Console.WriteLine("  --help, -h                 Show this help message");
+            Console.WriteLine("  --list                     List saved profiles");
+            Console.WriteLine("  --status                   Show Antigravity running status and active profile");
+            Console.WriteLine("  --sync-quota [profile-id]  Refresh quota for one profile");
+            Console.WriteLine("  --sync-all                 Refresh quota for all profiles");
+            Console.WriteLine("  --switch <profile-id>      Safely switch to a profile");
+            Console.WriteLine("  --tray                     Start minimized in the System Tray");
+            Console.WriteLine("  --install-plugin           Install optional Antigravity shortcut plugin");
+            Console.WriteLine("  --uninstall-plugin         Remove optional Antigravity shortcut plugin");
         }
 
         private static int RunGui(ProfileStore store, SwitcherConfig config, string warning, bool startInTray)
@@ -289,6 +332,7 @@ namespace AntigravitySwitcher
             }
 
             // Prompt user OUTSIDE switcher.agylock so leaving the dialog open never stalls other operations
+            bool alreadyActive = string.Equals(config.ActiveProfileId, target.Id, StringComparison.OrdinalIgnoreCase);
             RunningStatus preCheck = ProcessGuard.CheckRunning(exe);
             if (preCheck.IsRunning && !silentPrompts)
             {
@@ -296,14 +340,27 @@ namespace AntigravitySwitcher
                     ? Theme.MaskEmail(target.AccountEmail)
                     : target.DisplayName;
 
-                bool confirmed = askConfirm(
-                    I18n.T("بستن امن Antigravity", "Safe Restart Required"),
-                    I18n.T(
+                string promptTitle = alreadyActive
+                    ? I18n.T("اجرای مجدد اکانت فعال", "Relaunch Active Account")
+                    : I18n.T("بستن امن Antigravity", "Safe Restart Required");
+                string promptBody = alreadyActive
+                    ? I18n.T(
+                        "اکانت \u200E" + displayLabel + "\u200E هم‌اکنون فعال است.\n\nآیا مایلید Antigravity به‌صورت امن بسته و دوباره با همین اکانت اجرا شود؟",
+                        "\"" + displayLabel + "\" is already the active account.\n\nClose Antigravity safely and relaunch it with this account?"
+                    )
+                    : I18n.T(
                         "برای جلوگیری از تداخل در سابقهٔ چت‌های مشترک، ابتدا باید \u200EAntigravity\u200E به‌صورت کامل بسته شود.\n\nآیا الان به‌صورت امن بسته شود و با اکانت زیر اجرا شود؟\n\u200E" + displayLabel,
                         "To avoid conflicts with shared chat history (.gemini), Antigravity must close completely first.\n\nClose it safely now and launch \"" + displayLabel + "\"?"
-                    ),
+                    );
+                string okLabel = alreadyActive
+                    ? I18n.T("بستن و اجرای مجدد", "Restart")
+                    : I18n.T("بستن و سوییچ", "Close & Switch");
+
+                bool confirmed = askConfirm(
+                    promptTitle,
+                    promptBody,
                     ModernDialogKind.Question,
-                    I18n.T("بستن و سوییچ", "Close & Switch"),
+                    okLabel,
                     I18n.T("انصراف", "Cancel"),
                     false
                 );

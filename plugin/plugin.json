@@ -1,7 +1,7 @@
 {
   "name": "account-switcher",
   "displayName": "Account Switcher",
-  "version": "1.15.0",
+  "version": "1.16.0",
   "description": "Quick shortcut inside Antigravity to view saved accounts, quota summaries, open Antigravity Switcher desktop app, or switch accounts safely.",
   "logo": "assets/logo.svg",
   "keywords": [

@@ -135,7 +135,7 @@ foreach ($pair in $pluginMap) {
     }
 }
 
-$args = @(
+$cscArgs = @(
     '/nologo',
     '/target:winexe',
     '/optimize+',
@@ -150,7 +150,7 @@ $args = @(
     '/reference:System.Security.dll'
 ) + $extraArgs + $fontResources + $pluginResources + $sources
 
-& $csc @args
+& $csc @cscArgs
 if ($LASTEXITCODE -ne 0) {
     throw "کامپایل با خطا متوقف شد (کد خروج: $LASTEXITCODE)."
 }

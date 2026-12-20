@@ -3,6 +3,27 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.16.0] - 2026-12-21
+
+### Fixed
+- **پلاگین MCP ([plugin/mcp_server.js](plugin/mcp_server.js)):**
+  - رفع race در `spawnDetachedChecked` (منتظر ماندن برای رویداد `spawn` قبل از `resolve()` تا `reject()` در `error` بی‌اثر نباشد) و بررسی `path.isAbsolute` در `getSwitcherExe()`
+  - تبدیل `sleepSync` (busy-wait) به `delay` ناهمگام (`setTimeout`) و برگرداندن `isError: true` واقعی در `app_set_language` هنگام شکست نوشتن یا خراب بودن `profiles.json`
+  - استفاده از `taskkill.exe /T /F /PID` هنگام timeout در `runSyncAll` برای جلوگیری از یتیم ماندن `agy.exe`
+  - یکتاسازی نام مدل‌های پایه (`getDistinctBaseModelCount`) هم‌تراز با `QuotaService.cs`
+  - اعمال `PrivacyMode` در خروجی پنل پلاگین و `list_accounts`
+  - افزودن lockfile موقت (`switch.log.lock` با پاک‌سازی قفل کهنه) هنگام rotation لاگ
+- **هسته و CLI:**
+  - پردازش دستورهای خالص `--version`/`-v`، `--help`/`-h`، `--install-plugin` و `--uninstall-plugin` پیش از `store.Load()` در `Program.cs` (بدون ایجاد فایل روی دیسک)
+  - خطای مشخص با کد خروج `1` برای فلگ‌های ناشناخته و `--switch` بدون آرگومان (به‌جای باز شدن بی‌صدای GUI)
+  - نمایش پیام شفاف «اجرای مجدد اکانت فعال» هنگام سوییچ به پروفایلی که از قبل فعال است
+  - قفل‌گذاری `_syncRoot` در `ProfileStore.Load()` و `RollbackFromBackup()` برای یکدستی کامل هم‌زمانی
+
+### Changed
+- به‌روزرسانی خودکار پلاگین ازپیش‌نصب‌شده هنگام ارتقای نسخه در `installer/AntigravitySwitcher.iss` (`ShouldAutoUpdatePlugin`)
+- تغییر نام `$args` به `$cscArgs` در `scripts/build.ps1` (حذف shadowing متغیر رزروشدهٔ PowerShell)
+- تقویت `tests/RunTests.ps1` با timeout سخت `15s`، بستن تمیز `rl`، تست یکتاسازی `modelCount`، تست `PrivacyMode`، تست خطای `app_set_language` و بررسی پاک شدن `switch.log.lock`
+
 ## [1.15.0] - 2026-12-21
 
 ### Fixed

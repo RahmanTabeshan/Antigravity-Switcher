@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.15.0"
+  #define MyAppVersion "1.16.0"
 #endif
 
 #define MyAppName "Antigravity Switcher"
@@ -52,8 +52,21 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-plugin"; Flags: runhidden waituntilterminated; Tasks: installplugin
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-plugin"; Flags: runhidden waituntilterminated; Check: ShouldAutoUpdatePlugin
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; Note: Inno Setup executes [UninstallRun] only during full uninstall, not during in-place upgrades.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-plugin"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAgyPlugin"
+
+[Code]
+function ShouldAutoUpdatePlugin(): Boolean;
+var
+  ManifestPath: String;
+begin
+  Result := False;
+  if WizardIsTaskSelected('installplugin') then
+    Exit;
+  ManifestPath := GetEnv('USERPROFILE') + '\.gemini\config\plugins\account-switcher\plugin.json';
+  Result := FileExists(ManifestPath);
+end;

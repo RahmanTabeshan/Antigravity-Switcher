@@ -7,7 +7,7 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 
 const APP_URI = 'ui://account-switcher/launcher.html';
-const SERVER_INFO = { name: 'account-switcher', version: '1.15.0' };
+const SERVER_INFO = { name: 'account-switcher', version: '1.16.0' };
 const PROTOCOL_VERSION = '2025-03-26';
 const MAX_LOG_BYTES = 256 * 1024;
 
@@ -25,6 +25,7 @@ function getSwitcherExe() {
   if (
     cfg.switcherExePath &&
     typeof cfg.switcherExePath === 'string' &&
+    path.isAbsolute(cfg.switcherExePath) &&
     path.basename(cfg.switcherExePath).toLowerCase() === 'antigravity switcher.exe' &&
     fs.existsSync(cfg.switcherExePath)
   ) {
@@ -34,7 +35,33 @@ function getSwitcherExe() {
 }
 
 function isValidProfileId(id) {
-  return typeof id === 'string' && /^[a-z0-9_-]{1,64}$/i.test(id);
+  return typeof id === 'string' && /^[a-z0-9_][a-z0-9_-]{0,63}$/i.test(id);
+}
+
+const EFFORT_SUFFIX_RE = /\s*\(\s*(high|xhigh|medium|low|extra|max|minimal|none|thinking)\s*\)\s*$/i;
+
+function getDistinctBaseModelCount(models) {
+  if (!Array.isArray(models)) return 0;
+  const seen = new Set();
+  for (const raw of models) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const cleaned = trimmed.replace(EFFORT_SUFFIX_RE, '').trim() || trimmed;
+    seen.add(cleaned.toLowerCase());
+  }
+  return seen.size;
+}
+
+function maskEmail(email) {
+  if (!email) return '';
+  const s = String(email);
+  const at = s.indexOf('@');
+  if (at <= 0) return s.length <= 2 ? '••' : s.slice(0, 2) + '••••';
+  const local = s.slice(0, at);
+  const domain = s.slice(at);
+  const prefix = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return prefix + '••••' + domain;
 }
 
 function getProfilesJsonPath() {
@@ -60,12 +87,15 @@ function readAccountsSummary() {
     base.activeProfileId = raw.ActiveProfileId || '';
     base.language = raw.Language === 'fa' ? 'fa' : 'en';
     base.themeMode = raw.ThemeMode || 'dark';
+    const privacyMode = Boolean(raw.PrivacyMode);
     const profiles = Array.isArray(raw.Profiles) ? raw.Profiles : [];
 
     // Return ONLY non-secret display fields & quota summary
     base.accounts = profiles.map((item) => {
-      const displayName = (item.AccountEmail && String(item.AccountEmail).trim())
-        ? String(item.AccountEmail).trim()
+      const hasEmail = Boolean(item.AccountEmail && String(item.AccountEmail).trim());
+      const rawEmail = hasEmail ? String(item.AccountEmail).trim() : '';
+      const displayName = hasEmail
+        ? (privacyMode ? maskEmail(rawEmail) : rawEmail)
         : (item.Name || item.Id);
       const q = item.Quota || null;
       let weeklyPct = null;
@@ -84,9 +114,7 @@ function readAccountsSummary() {
             if (String(b.Window).toLowerCase() === '5h') fiveHourPct = pct;
           }
         }
-        if (Array.isArray(q.AvailableModels)) {
-          modelCount = q.AvailableModels.length;
-        }
+        modelCount = getDistinctBaseModelCount(q.AvailableModels);
       }
 
       return {
@@ -107,11 +135,24 @@ function readAccountsSummary() {
 }
 
 function logSwitchEvent(msg) {
+  let lockFd = null;
+  let lockFile = '';
   try {
     const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
     const dir = path.join(localAppData, 'AntigravitySwitcher');
     fs.mkdirSync(dir, { recursive: true });
     const logPath = path.join(dir, 'switch.log');
+    lockFile = path.join(dir, 'switch.log.lock');
+
+    // Clear stale lockfile left behind by an abruptly killed process
+    try {
+      if (fs.existsSync(lockFile) && Date.now() - fs.statSync(lockFile).mtimeMs > 5000) {
+        fs.unlinkSync(lockFile);
+      }
+    } catch {}
+
+    try { lockFd = fs.openSync(lockFile, 'wx'); } catch {}
+
     try {
       if (fs.existsSync(logPath) && fs.statSync(logPath).size >= MAX_LOG_BYTES) {
         const oldPath = logPath + '.old';
@@ -121,7 +162,38 @@ function logSwitchEvent(msg) {
     } catch {}
     const line = `${new Date().toISOString()} [mcp] ${msg}\n`;
     fs.appendFileSync(logPath, line, 'utf8');
-  } catch {}
+  } catch {} finally {
+    if (lockFd !== null) {
+      try { fs.closeSync(lockFd); } catch {}
+      try { fs.unlinkSync(lockFile); } catch {}
+    }
+  }
+}
+
+function spawnDetachedChecked(exe, args, cwd, label) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishOk = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`Failed to launch Antigravity Switcher.exe${label ? ' (' + label + ')' : ''}: ` + String(err && err.message || err)));
+    };
+    try {
+      const child = spawn(exe, args, { cwd, detached: true, stdio: 'ignore', windowsHide: false });
+      child.once('error', finishErr);
+      child.once('spawn', () => {
+        try { child.unref(); } catch {}
+        finishOk();
+      });
+    } catch (err) {
+      finishErr(err);
+    }
+  });
 }
 
 function spawnOutsideJob(args) {
@@ -148,18 +220,7 @@ function spawnOutsideJob(args) {
       });
       const fallback = (reason) => {
         logSwitchEvent(`WMI fallback (${reason})`);
-        try {
-          const child = spawn(exe, args, { cwd, detached: true, stdio: 'ignore', windowsHide: false });
-          child.once('error', (spawnErr) => {
-            logSwitchEvent(`Fallback spawn FAILED (${reason})`);
-            reject(new Error('Failed to launch Antigravity Switcher.exe: ' + String(spawnErr && spawnErr.message || spawnErr)));
-          });
-          child.unref();
-          resolve();
-        } catch (err) {
-          logSwitchEvent(`Fallback spawn THREW (${reason})`);
-          reject(new Error('Failed to launch Antigravity Switcher.exe: ' + String(err && err.message || err)));
-        }
+        spawnDetachedChecked(exe, args, cwd, reason).then(resolve, reject);
       };
       ps.once('error', (err) => fallback(String(err && err.message || err)));
       ps.once('exit', (code) => {
@@ -173,16 +234,7 @@ function spawnOutsideJob(args) {
     });
   }
 
-  return new Promise((resolve, reject) => {
-    try {
-      const child = spawn(exe, args, { cwd, detached: true, stdio: 'ignore', windowsHide: false });
-      child.once('error', reject);
-      child.unref();
-      resolve();
-    } catch (err) {
-      reject(err);
-    }
-  });
+  return spawnDetachedChecked(exe, args, cwd, '');
 }
 
 function runSyncAll() {
@@ -215,7 +267,13 @@ function runSyncAll() {
     };
 
     const timer = setTimeout(() => {
-      try { child.kill(); } catch {}
+      try {
+        if (process.platform === 'win32' && child.pid) {
+          spawn('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
+        } else {
+          child.kill();
+        }
+      } catch {}
       finish({ ok: false, error: 'Sync timed out', summary: readAccountsSummary() });
     }, 60000);
 
@@ -239,14 +297,11 @@ function runSyncAll() {
   });
 }
 
-function sleepSync(ms) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    // Brief bounded backoff while waiting on a transient Windows file lock
-  }
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function waitForSwitcherLockIfPresent(lockPath, maxWaitMs) {
+async function waitForSwitcherLockIfPresent(lockPath, maxWaitMs) {
   if (!fs.existsSync(lockPath)) return true;
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
@@ -258,21 +313,26 @@ function waitForSwitcherLockIfPresent(lockPath, maxWaitMs) {
       const code = err && err.code;
       if (code === 'ENOENT') return true;
       if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') return true;
-      sleepSync(60);
+      await delay(60);
     }
   }
   return false;
 }
 
-function updateLanguageSetting(lang) {
+async function updateLanguageSetting(lang) {
   const normalized = String(lang || '').toLowerCase() === 'fa' ? 'fa' : 'en';
   const p = getProfilesJsonPath();
-  if (!fs.existsSync(p)) return readAccountsSummary();
+  if (!fs.existsSync(p)) {
+    return { ok: false, error: 'profiles.json not found.', summary: readAccountsSummary() };
+  }
   const lockPath = path.join(path.dirname(p), 'switcher.agylock');
   const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
   try {
-    waitForSwitcherLockIfPresent(lockPath, 1200);
+    await waitForSwitcherLockIfPresent(lockPath, 1200);
     const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('Invalid profiles.json structure.');
+    }
     raw.Language = normalized;
     fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), 'utf8');
 
@@ -286,14 +346,15 @@ function updateLanguageSetting(lang) {
         lastErr = err;
         const code = err && err.code;
         if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') break;
-        sleepSync(60 * attempt);
+        await delay(60 * attempt);
       }
     }
     if (lastErr) throw lastErr;
-  } catch {
+    return { ok: true, summary: readAccountsSummary() };
+  } catch (err) {
     try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+    return { ok: false, error: String(err && err.message || err), summary: readAccountsSummary() };
   }
-  return readAccountsSummary();
 }
 
 function buildLauncherHtml() {
@@ -773,13 +834,14 @@ async function handleRequest(req) {
       }
 
       if (name === 'app_set_language') {
-        const summary = updateLanguageSetting(args.language);
+        const res = await updateLanguageSetting(args.language);
         send({
           jsonrpc: '2.0',
           id,
           result: {
-            content: [{ type: 'text', text: 'Language set to ' + summary.language }],
-            structuredContent: summary,
+            isError: !res.ok,
+            content: [{ type: 'text', text: res.ok ? ('Language set to ' + res.summary.language) : ('Failed to update language: ' + res.error) }],
+            structuredContent: res.summary,
           },
         });
         return;
