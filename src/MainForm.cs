@@ -1006,18 +1006,8 @@ namespace AntigravitySwitcher
                 _btnUpdate.TextColor = Theme.TextSecondary;
             }
             _btnUpdate.AccessibleName = _btnUpdate.Text;
-            bool compactState =
-                (_updateState == UpdateCheckState.UpToDate) ||
-                (_updateState == UpdateCheckState.UpdateAvailable && _availableUpdate != null && _availableUpdate.IsUpdateAvailable);
-            if (compactState)
-            {
-                Size measured = TextRenderer.MeasureText(_btnUpdate.Text, _btnUpdate.Font);
-                _btnUpdate.Width = Math.Max(96, Math.Min(138, measured.Width + 34));
-            }
-            else
-            {
-                _btnUpdate.Width = 140;
-            }
+            Size measured = TextRenderer.MeasureText(_btnUpdate.Text, _btnUpdate.Font);
+            _btnUpdate.Width = Math.Max(96, Math.Min(138, measured.Width + 34));
             _btnUpdate.Location = new Point(_btnPrivacy.Left - 8 - _btnUpdate.Width, 25);
             _btnUpdate.Invalidate();
         }

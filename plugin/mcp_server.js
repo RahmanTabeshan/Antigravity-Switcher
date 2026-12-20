@@ -7,7 +7,7 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 
 const APP_URI = 'ui://account-switcher/launcher.html';
-const SERVER_INFO = { name: 'account-switcher', version: '1.19.1' };
+const SERVER_INFO = { name: 'account-switcher', version: '1.19.2' };
 const PROTOCOL_VERSION = '2025-03-26';
 const MAX_LOG_BYTES = 256 * 1024;
 

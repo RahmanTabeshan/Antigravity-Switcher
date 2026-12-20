@@ -3,6 +3,11 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.19.2] - 2026-12-21
+
+### Changed
+- جمع‌وجور شدن عرض دکمهٔ وضعیت آپدیت در هدر در **همهٔ حالت‌ها** (از جمله **در حال بررسی… / Checking…**، آماده و خطای بررسی) بر اساس عرض واقعی متن (`96–138px`).
+
 ## [1.19.1] - 2026-12-21
 
 ### Changed
