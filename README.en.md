@@ -1,0 +1,181 @@
+<div align="center">
+  <img src="assets/app-icon-preview.png" alt="Antigravity Switcher" width="96" />
+
+  <h1>Antigravity Switcher</h1>
+
+  <p>
+    <strong>Native Windows desktop app for fast, safe switching between multiple Google Antigravity accounts</strong><br/>
+    Keeps your chat history, workspaces, plugins, and settings shared (<code>.gemini</code>)
+  </p>
+
+  <p>
+    <a href="README.md">فارسی</a> •
+    <a href="README.en.md"><b>English</b></a>
+  </p>
+
+  <p>
+    <a href="https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest">
+      <img src="https://img.shields.io/badge/Release-v1.12.0-2563EB?style=flat-square" alt="Release" />
+    </a>
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0891B2?style=flat-square" alt="Windows" />
+    <img src="https://img.shields.io/badge/.NET%20Framework-4.0%2B-047857?style=flat-square" alt=".NET Framework" />
+    <img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square" alt="MIT License" />
+  </p>
+</div>
+
+---
+
+## Overview
+
+**Antigravity Switcher** is a lightweight, standalone Windows desktop utility (C# WinForms compiled with Windows' built-in `.NET Framework 4.0.30319 csc.exe`) that lets you manage and switch between multiple personal **Google Antigravity** accounts — with **zero modifications** to `app.asar` or `language_server.exe`.
+
+### Screenshots
+
+#### Main Dashboard — English (Default)
+<p align="center">
+  <img src="docs/screenshots/main-en-dark.png" alt="Main Dashboard - English Dark Mode" width="76%" />
+</p>
+
+#### Main Dashboard — فارسی (RTL Dark & Light Modes)
+<p align="center">
+  <img src="docs/screenshots/main-fa-dark.png" alt="Main Dashboard - Persian Dark Mode" width="49%" />
+  <img src="docs/screenshots/main-fa-light.png" alt="Main Dashboard - Persian Light Mode" width="49%" />
+</p>
+
+#### Themed Dialogs
+<p align="center">
+  <img src="docs/screenshots/modal-switch-fa.png" alt="Safe Restart Confirmation Modal" width="48%" />
+  <img src="docs/screenshots/modal-quota-en.png" alt="Quota and Available Models Details" width="48%" />
+</p>
+
+---
+
+## Key Features
+
+| Feature | Details |
+| :--- | :--- |
+| **Native Single-File Desktop App** | Zero web UI or Node.js dependency for the desktop app; bundles **Vazirmatn** fonts (4 weights), custom borderless icon, and plugin files inside the `.exe` |
+| **DPAPI-Protected Credential Switching** | Atomically saves and restores `gemini:antigravity` & `gemini:antigravity-unified` in Windows Credential Manager encrypted with `DataProtectionScope.CurrentUser` |
+| **Shared Chats & Workspaces** | Each account uses an isolated `--user-data-dir` under `%LOCALAPPDATA%\AntigravitySwitcher\profiles\`, while `%USERPROFILE%\.gemini\` remains shared and untouched |
+| **Cross-Process Lock & Rollback** | Acquires `switcher.agylock`, verifies `Antigravity.exe` & `language_server.exe` exit completely, and rolls back automatically on launch failure |
+| **Quota & Base Models Sync** | Reads `5h` and `weekly` limits, reset countdowns, and deduplicated base model names (no `High/Low/...` effort suffixes) via the official `agy.exe` CLI |
+| **Per-Card & Sync-All Refresh** | Click `↻` on any card (even inactive ones without closing Antigravity) or **Sync All** at the bottom dock |
+| **One-Click Add Account** | Creates a new isolated profile in one click and automatically picks up the Gmail address once you sign in inside Antigravity |
+| **Bilingual & Multi-Theme** | **English (LTR)** default with live switch to **فارسی (RTL)** (IR/GB flags) + **Dark / Light / System** themes |
+| **Privacy / Streamer Mode** | Masks Gmail addresses across cards, KPIs, and dialogs for safe screenshots and screen sharing |
+| **Optional Antigravity Plugin** | **Add to Antigravity** installs the official global `account-switcher` plugin under `%USERPROFILE%\.gemini\config\plugins\account-switcher\` |
+
+---
+
+## Installation
+
+Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest):
+
+1. **Windows Installer (Recommended):** `Antigravity-Switcher-Setup-1.12.0.exe`
+   - Per-user install to `%LOCALAPPDATA%\Programs\Antigravity Switcher\` (no Administrator prompt required)
+   - Desktop & Start Menu shortcuts with the custom borderless icon
+   - Optional checkbox during setup: **Add optional shortcut plugin inside Antigravity**
+   - Clean uninstaller in **Add/Remove Programs** (keeps saved account profiles intact)
+2. **Portable Single-File Executable:** `Antigravity-Switcher-Portable-1.12.0.exe` (~744 KB)
+
+> Verify downloads against `SHA256SUMS.txt` attached to each release.
+
+---
+
+## Quick Start
+
+### 1. Add a New Account
+1. Open **Antigravity Switcher** and click **Add Account**.
+2. Click **Switch & Sign In** in the confirmation dialog.
+3. Sign in with your second Google account inside Antigravity. Your Gmail address appears automatically in the switcher.
+
+### 2. Switch Between Accounts
+- Click **Switch** on the target account card (or double-click the card).
+- Confirm **Safe Restart Required**. The app will:
+  1. Gracefully close `Antigravity.exe` and `language_server.exe`.
+  2. Save the outgoing account's live credentials encrypted with **DPAPI** (`credentials.dpapi`).
+  3. Restore the target account's vault and relaunch Antigravity with its isolated `--user-data-dir`.
+
+### 3. Sync Quota & Available Models
+- Requires the official **`agy` CLI** (`%LOCALAPPDATA%\agy\bin\agy.exe`).
+- Click **`↻`** on any card to refresh just that account, or **Sync All** in the bottom dock.
+- Click the model count chip (e.g., **`2 models`**) to open the detailed quota and models modal.
+
+### 4. Optional In-App Antigravity Shortcut
+- Click **Add to Antigravity** in the bottom dock and restart Antigravity once.
+- **Account Switcher** appears in the sidebar and reads live data from `%LOCALAPPDATA%\AntigravitySwitcher\profiles.json` — new accounts appear automatically without reinstalling the plugin.
+- Includes a live **EN ↔ فارسی** flag toggle inside the plugin panel and spawns `Antigravity Switcher.exe` outside Antigravity's Windows Job Object via WMI (`Win32_Process.Create`) so switching completes reliably after Antigravity closes.
+
+---
+
+## Architecture & Security
+
+```text
+%LOCALAPPDATA%\AntigravitySwitcher\          # Kept outside Git
+├── profiles.json                            # Profile metadata, theme, language & cached quota
+├── profiles.json.bak                        # Atomic backup for automatic recovery
+├── switcher.agylock                         # Cross-process exclusive lock file
+├── switch.log                               # Non-secret step/PID diagnostic log
+└── profiles\
+    ├── default\credentials.dpapi (+ .bak)   # DPAPI-encrypted session snapshot
+    └── <profile-id>\                        # Isolated --user-data-dir + credentials.dpapi
+
+%USERPROFILE%\.gemini\                       # Shared & untouched across all accounts
+├── antigravity\conversations\               # Conversation history
+├── antigravity\brain\                       # Artifacts & session files
+└── config\plugins\account-switcher\         # Optional official global plugin
+```
+
+- Zero tokens, cookies, keys, or passwords are read in plaintext, logged, exported, or committed to Git.
+- Config and vault writes use atomic temp-file + `File.Replace` + `.bak` with automatic rollback on failure.
+- Never modifies `app.asar` or `language_server.exe`.
+
+---
+
+## CLI Reference
+
+| Flag | Description |
+| :--- | :--- |
+| `--version` / `-v` | Print app version |
+| `--list` | List saved profile IDs, display emails, and active state |
+| `--status` | Show running Antigravity/LS counts, active profile, and live credential count |
+| `--sync-quota [profile-id]` | Refresh quota and base models for one profile |
+| `--sync-all` | Refresh quota and base models for all saved profiles |
+| `--switch <profile-id>` | Safely switch to the specified profile |
+| `--tray` | Start minimized in the System Tray |
+| `--install-plugin` | Install the global `account-switcher` plugin |
+| `--uninstall-plugin` | Remove the global `account-switcher` plugin |
+
+---
+
+## Build from Source
+
+**Requirements:** Windows 10/11 (uses built-in `.NET Framework 4.0.30319 csc.exe` — no Visual Studio or Node.js required). **Inno Setup 6** is required only to build the Windows Installer.
+
+```powershell
+# Compile standalone single-file executable
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+
+# Build Installer (Setup.exe), Portable executable, and SHA256SUMS.txt
+powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.12.0
+
+# (Optional) Regenerate assets/app.ico and preview PNG
+powershell -ExecutionPolicy Bypass -File scripts/generate-icon.ps1
+```
+
+---
+
+## FAQ
+
+- **Will Antigravity updates delete the plugin or my accounts?**
+  No. Profiles live in `%LOCALAPPDATA%\AntigravitySwitcher\` and the plugin lives in `%USERPROFILE%\.gemini\config\plugins\account-switcher\`, both outside `%LOCALAPPDATA%\Programs\Antigravity\`.
+- **What if I move the portable `.exe` to a new folder?**
+  Run it once from the new location and click **In Antigravity ✓** → **Update Shortcut** to update `launcher-config.json`.
+- **Why does quota sync use `agy.exe`?**
+  To avoid touching raw auth tokens directly, quota and available models are read strictly via the official read-only `agy.exe usage --json` and `agy.exe models` commands.
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 Rahman Tabeshan

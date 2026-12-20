@@ -1,66 +1,182 @@
-# Antigravity Switcher
+<div align="center">
+  <img src="assets/app-icon-preview.png" alt="Antigravity Switcher" width="96" />
 
-**Native Windows Desktop Account Switcher for Google Antigravity** (C# WinForms, `.NET Framework 4.0.30319`) — standalone single-file executable with zero Node.js dependency for the desktop app and zero modification to `app.asar` or `language_server.exe`.
+  <h1>Antigravity Switcher</h1>
 
-اپلیکیشن دسکتاپ مستقل ویندوز برای جابه‌جایی امن بین چند اکانت شخصی **Antigravity**، با حفظ کامل سابقهٔ چت‌ها، workspaceها و تنظیمات مشترک (`.gemini`).
+  <p>
+    <strong>ابزار دسکتاپ مستقل ویندوز برای جابه‌جایی سریع و امن بین چند اکانت Google Antigravity</strong><br/>
+    با حفظ کامل سابقهٔ چت‌ها، workspaceها، پلاگین‌ها و تنظیمات مشترک (<code>.gemini</code>)
+  </p>
+
+  <p>
+    <a href="README.md"><b>فارسی</b></a> •
+    <a href="README.en.md">English</a>
+  </p>
+
+  <p>
+    <a href="https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest">
+      <img src="https://img.shields.io/badge/Release-v1.12.0-2563EB?style=flat-square" alt="Release" />
+    </a>
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0891B2?style=flat-square" alt="Windows" />
+    <img src="https://img.shields.io/badge/.NET%20Framework-4.0%2B-047857?style=flat-square" alt=".NET Framework" />
+    <img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square" alt="MIT License" />
+  </p>
+</div>
 
 ---
 
-## ویژگی‌ها (Features)
+## معرفی
 
-- **کاملاً دسکتاپ و تک‌فایلی:** بدون رابط وب یا پیش‌نیاز خارجی (۴ وزن فونت **Vazirmatn**، آیکون اختصاصی بدون پس‌زمینه و فایل‌های پلاگین همگی داخل `.exe` تعبیه شده‌اند).
-- **سوییچ واقعی و امن با Windows DPAPI:** نشست‌های `gemini:antigravity` و `gemini:antigravity-unified` در Windows Credential Manager به‌صورت اتمی و با رمزنگاری بومی `CurrentUser` در پوشهٔ هر پروفایل ذخیره و بازیابی می‌شوند (با rollback خودکار در صورت خطا و صفر کردن بافرهای حافظه).
-- **چت و workspace مشترک:** هر اکانت یک `--user-data-dir` مجزا در `%LOCALAPPDATA%\AntigravitySwitcher\profiles\` دارد و `%USERPROFILE%\.gemini\` مشترک و دست‌نخورده می‌ماند.
-- **قفل همزمانی (`switcher.agylock`):** پیش از جابه‌جایی، بسته شدن کامل `Antigravity.exe` و `language_server.exe` بررسی می‌شود.
-- **سهمیه و مدل‌های در دسترس (Read-Only):** دریافت درصد سهمیهٔ ۵ ساعته و هفتگی، زمان ریست و مدل‌های پایه (بدون سطوح تلاش `High/Low/...`) از ابزار رسمی `agy.exe`:
-  - دکمهٔ به‌روزرسانی (`↻`) داخل کارت هر اکانت (حتی اکانت‌های غیرفعال، بدون بستن Antigravity)
-  - دکمهٔ **Sync All / همگام‌سازی همه** در پایین پنجره
-- **دوزبانه و چندتم:**
-  - زبان پیش‌فرض **English (LTR)** با سوییچ زنده به **فارسی (RTL)** از طریق سلکت‌باکس پرچم ایران/بریتانیا (هم در اپ دسکتاپ و هم داخل پلاگین)
-  - تم **Dark / Light / System** با نوار عنوان بومی ویندوز
-  - حالت **Privacy / Hide Emails** برای ماسک کردن آدرس جیمیل
-  - **افزودن اکانت یک‌کلیکه** با تشخیص خودکار آدرس جیمیل پس از ورود در Antigravity
-- **پلاگین رسمی اختیاری داخل Antigravity:** دکمهٔ **Add to Antigravity / افزودن به Antigravity** پلاگین سراسری `account-switcher` را در `%USERPROFILE%\.gemini\config\plugins\account-switcher\` نصب می‌کند (بدون دستکاری `app.asar` و مقاوم در برابر آپدیت‌های Antigravity).
+**Antigravity Switcher** یک اپلیکیشن دسکتاپ بومی و سبک ویندوز (ساخته‌شده با C# WinForms و کامپایل‌شده با `csc.exe` داخلی ویندوز) است که بدون دستکاری `app.asar` یا `language_server.exe` امکان مدیریت و سوییچ سریع بین چند اکانت شخصی **Google Antigravity** را فراهم می‌کند.
 
-## امنیت و حریم خصوصی
+### تصاویر برنامه
+
+#### داشبورد اصلی — فارسی (حالت تاریک و روشن)
+<p align="center">
+  <img src="docs/screenshots/main-fa-dark.png" alt="رابط فارسی حالت تاریک" width="49%" />
+  <img src="docs/screenshots/main-fa-light.png" alt="رابط فارسی حالت روشن" width="49%" />
+</p>
+
+#### داشبورد اصلی — English (زبان پیش‌فرض)
+<p align="center">
+  <img src="docs/screenshots/main-en-dark.png" alt="English Dark Mode" width="76%" />
+</p>
+
+#### مودال‌های هماهنگ با تم برنامه
+<p align="center">
+  <img src="docs/screenshots/modal-switch-fa.png" alt="مودال تأیید سوییچ امن" width="48%" />
+  <img src="docs/screenshots/modal-quota-en.png" alt="جزئیات سهمیه و مدل‌های در دسترس" width="48%" />
+</p>
+
+---
+
+## ویژگی‌های کلیدی
+
+| ویژگی | توضیح |
+| :--- | :--- |
+| **اپ دسکتاپ بومی و سبک** | تک‌فایلی بدون نیاز به نصب Node.js یا رابط وب؛ ۴ وزن فونت **Vazirmatn** و آیکون اختصاصی داخل فایل `.exe` تعبیه شده‌اند |
+| **سوییچ امن با DPAPI** | نشست‌های `gemini:antigravity` و `gemini:antigravity-unified` در Windows Credential Manager به‌صورت اتمی و با رمزنگاری بومی `CurrentUser` ذخیره و بازیابی می‌شوند |
+| **چت و workspace مشترک** | هر اکانت `--user-data-dir` مجزا در `%LOCALAPPDATA%\AntigravitySwitcher\profiles\` دارد و پوشهٔ `%USERPROFILE%\.gemini\` مشترک می‌ماند |
+| **قفل همزمانی و Rollback** | پیش از جابه‌جایی، قفل `switcher.agylock` گرفته می‌شود و بسته شدن کامل `Antigravity.exe` و `language_server.exe` بررسی می‌شود |
+| **سهمیه و مدل‌های در دسترس** | خواندن فقط‌خواندنی سهمیهٔ ۵ ساعته (`5h`)، هفتگی (`weekly`)، زمان ریست و نام پایهٔ مدل‌ها از ابزار رسمی `agy.exe` |
+| **به‌روزرسانی تکی و همگانی** | دکمهٔ `↻` داخل کارت هر اکانت (حتی اکانت‌های غیرفعال بدون بستن Antigravity) و دکمهٔ **همگام‌سازی همه** |
+| **افزودن اکانت یک‌کلیکه** | ساخت پروفایل با یک کلیک و تشخیص خودکار آدرس جیمیل پس از ورود در Antigravity |
+| **دوزبانه و چندتم** | زبان پیش‌فرض **English (LTR)** با سوییچ زنده به **فارسی (RTL)** (پرچم ایران/بریتانیا) + تم **Dark / Light / System** |
+| **حالت مخفی‌سازی (Privacy Mode)** | ماسک کردن آدرس ایمیل‌ها در کارت‌ها و مودال‌ها برای اسکرین‌شات یا اشتراک صفحه |
+| **پلاگین اختیاری داخل Antigravity** | دکمهٔ **Add to Antigravity** یک پلاگین سراسری در `%USERPROFILE%\.gemini\config\plugins\account-switcher\` نصب می‌کند که با آپدیت‌های Antigravity پاک نمی‌شود |
+
+---
+
+## نصب و راه‌اندازی
+
+از صفحهٔ [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest) دانلود کنید:
+
+1. **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.12.0.exe`
+   - نصب در مسیر ثابت `%LOCALAPPDATA%\Programs\Antigravity Switcher\` بدون نیاز به دسترسی Admin
+   - ساخت شورتکات دسکتاپ و منوی استارت با آیکون اختصاصی
+   - گزینهٔ اختیاری **«Add optional shortcut plugin inside Antigravity»** داخل ویزارد نصب
+   - حذف استاندارد از **Add/Remove Programs** (با حفظ اکانت‌ها و پروفایل‌های ذخیره‌شده)
+2. **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.12.0.exe` (~744 KB)
+
+> **نکته:** صحت فایل‌های دانلودشده را می‌توانید با `SHA256SUMS.txt` در همان Release بررسی کنید.
+
+---
+
+## راهنمای سریع استفاده
+
+### ۱. افزودن اکانت جدید
+1. برنامه را اجرا کنید و روی **Add Account / افزودن اکانت** بزنید.
+2. پروفایل جدید با شناسه و رنگ خودکار ساخته می‌شود؛ در مودال ظاهرشده **Switch & Sign In / سوییچ و ورود** را بزنید.
+3. در Antigravity با اکانت جدید گوگل وارد شوید. آدرس جیمیل به‌صورت خودکار به‌عنوان نام نمایشی در برنامه ظاهر می‌شود.
+
+### ۲. جابه‌جایی بین اکانت‌ها
+- روی دکمهٔ **Switch / سوییچ و اجرا** در کارت اکانت مقصد بزنید (یا روی کارت دابل‌کلیک کنید).
+- مودال تأیید **Safe Restart Required** ظاهر می‌شود؛ با تأیید آن:
+  1. `Antigravity.exe` و `language_server.exe` به‌صورت امن بسته می‌شوند.
+  2. نشست اکانت فعلی با رمزنگاری **DPAPI** به‌صورت اتمی در `credentials.dpapi` ذخیره می‌شود.
+  3. نشست اکانت مقصد بازیابی و Antigravity با `--user-data-dir` اختصاصی آن اجرا می‌شود.
+
+### ۳. بررسی سهمیه و مدل‌های در دسترس
+- برای دریافت خودکار سهمیه و مدل‌ها، ابزار رسمی **`agy` CLI** (`%LOCALAPPDATA%\agy\bin\agy.exe`) استفاده می‌شود:
+  - روی دکمهٔ **`↻`** داخل هر کارت بزنید تا فقط سهمیهٔ همان اکانت به‌روزرسانی شود.
+  - یا دکمهٔ **Sync All / همگام‌سازی همه** در پایین پنجره را بزنید.
+  - با کلیک روی نشانگر تعداد مدل‌ها (مثلاً **`2 models`** / **`2 مدل`**)، پنجرهٔ جزئیات سهمیه و لیست مدل‌ها باز می‌شود.
+
+### ۴. شورتکات داخل خود Antigravity (اختیاری)
+- روی دکمهٔ **Add to Antigravity / افزودن به Antigravity** در داک پایین پنجره بزنید و یک بار Antigravity را باز و بسته کنید.
+- از آن پس **`Account Switcher`** در نوار کناری Antigravity ظاهر می‌شود و به‌صورت زنده از همان `profiles.json` می‌خواند (با اضافه کردن اکانت جدید در اپ دسکتاپ، بدون نیاز به نصب مجدد داخل پلاگین هم دیده می‌شود).
+- پنل پلاگین نیز دارای دکمهٔ تغییر زبان **EN ↔ فارسی** با پرچم است و برای سوییچ، فایل `Antigravity Switcher.exe` را خارج از Windows Job Object اجرا می‌کند.
+
+---
+
+## معماری و امنیت
+
+```text
+%LOCALAPPDATA%\AntigravitySwitcher\          # خارج از Git و کاملاً محلی
+├── profiles.json                            # فهرست پروفایل‌ها، رنگ، زبان، تم و کش غیرحساس سهمیه
+├── profiles.json.bak                        # آخرین نسخهٔ سالم برای بازیابی خودکار
+├── switcher.agylock                         # قفل همزمانی cross-process
+├── switch.log                               # لاگ تشخیصی بدون هیچ دادهٔ حساس
+└── profiles\
+    ├── default\credentials.dpapi (+ .bak)   # نشست رمزگذاری‌شده با Windows DPAPI
+    └── <profile-id>\                        # --user-data-dir مجزا + credentials.dpapi
+
+%USERPROFILE%\.gemini\                       # مشترک و دست‌نخورده بین همهٔ اکانت‌ها
+├── antigravity\conversations\               # سابقهٔ چت‌ها
+├── antigravity\brain\                       # آرتیفکت‌ها و حافظهٔ گفتگوها
+└── config\plugins\account-switcher\         # پلاگین رسمی اختیاری (مقاوم در برابر آپدیت)
+```
 
 - هیچ توکن، کوکی، کلید یا رمز عبوری خوانده، لاگ، اکسپورت یا در Git ذخیره نمی‌شود.
-- فایل‌های `profiles.json`، `*.dpapi`، `*.agylock`، `*.bak` و `*.log` همگی خارج از مخزن و در `%LOCALAPPDATA%\AntigravitySwitcher\` نگهداری می‌شوند.
+- تغییرات فایل‌های تنظیمات و `credentials.dpapi` همگی به‌صورت اتمی (`tmp` + `File.Replace` + `.bak`) انجام می‌شوند و در صورت بروز خطا **rollback** می‌شوند.
+- هیچ تغییری در `app.asar` یا `language_server.exe` اعمال نمی‌شود.
+
+---
 
 ## پارامترهای خط فرمان (CLI)
 
-- `Antigravity Switcher.exe --version` — نمایش نسخهٔ برنامه
-- `Antigravity Switcher.exe --list` — لیست پروفایل‌ها و ایمیل نمایشی
-- `Antigravity Switcher.exe --status` — وضعیت اجرای Antigravity و تعداد ورودی‌های Credential Manager
-- `Antigravity Switcher.exe --sync-quota [profile-id]` — همگام‌سازی سهمیهٔ یک اکانت
-- `Antigravity Switcher.exe --sync-all` — همگام‌سازی سهمیهٔ همهٔ اکانت‌ها
-- `Antigravity Switcher.exe --switch <profile-id>` — جابه‌جایی امن به پروفایل مشخص
-- `Antigravity Switcher.exe --tray` — اجرا در System Tray
+| دستور | عملکرد |
+| :--- | :--- |
+| `--version` / `-v` | نمایش نسخهٔ برنامه |
+| `--list` | نمایش فهرست پروفایل‌ها و پروفایل فعال |
+| `--status` | وضعیت اجرای Antigravity و تعداد ورودی‌های Credential Manager |
+| `--sync-quota [profile-id]` | همگام‌سازی سهمیهٔ یک اکانت مشخص |
+| `--sync-all` | همگام‌سازی سهمیهٔ همهٔ اکانت‌ها |
+| `--switch <profile-id>` | جابه‌جایی امن به پروفایل مشخص |
+| `--tray` | اجرا به‌صورت مستقیم در System Tray |
+| `--install-plugin` | نصب پلاگین سراسری `account-switcher` |
+| `--uninstall-plugin` | حذف پلاگین سراسری `account-switcher` |
 
-## دانلود و نصب (Releases)
+---
 
-از صفحهٔ [GitHub Releases](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases) یکی از دو گزینه را دانلود کنید:
-- **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.12.0.exe` (نصب در مسیر ثابت `%LOCALAPPDATA%\Programs\Antigravity Switcher\` بدون نیاز به دسترسی Admin، همراه با تیک اختیاری نصب پلاگین داخل Antigravity)
-- **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.12.0.exe`
+## بیلد از سورس
 
-## بیلد از سورس (Build from Source)
+**پیش‌نیاز:** ویندوز ۱۰/۱۱ (کامپایلر داخلی `.NET Framework 4.0.30319 csc.exe` — بدون نیاز به Visual Studio یا Node.js). برای ساخت نصاب ویندوز، **Inno Setup 6** مورد نیاز است.
 
 ```powershell
-# Build both Installer (Setup.exe) and Portable executable (requires Inno Setup 6)
-powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1
-
-# Or compile only the standalone executable
+# کامپایل فایل اجرایی مستقل (تک‌فایلی)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+
+# تولید هم‌زمان فایل نصبی (Setup.exe)، پرتابل و SHA256SUMS.txt
+powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.12.0
+
+# (اختیاری) بازتولید آیکون اختصاصی assets/app.ico
+powershell -ExecutionPolicy Bypass -File scripts/generate-icon.ps1
 ```
 
-## نصب/حذف دستی پلاگین سراسری
+---
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install-plugin.ps1
-# Remove:
-powershell -ExecutionPolicy Bypass -File scripts/install-plugin.ps1 -Uninstall
-```
+## پرسش‌های متداول (FAQ)
 
-## License
+- **آیا با آپدیت Antigravity اکانت‌ها یا پلاگین پاک می‌شوند؟**
+  خیر؛ پروفایل‌ها در `%LOCALAPPDATA%\AntigravitySwitcher\` و پلاگین در `%USERPROFILE%\.gemini\config\plugins\account-switcher\` ذخیره می‌شوند و آپدیتر Antigravity به این مسیرها دست نمی‌زند.
+- **اگر پوشهٔ نسخهٔ پرتابل `.exe` را جابه‌جا کردم چه کار کنم؟**
+  یک بار `.exe` را از مسیر جدید اجرا کنید و از دکمهٔ **In Antigravity ✓** ← **Update Shortcut** مسیر جدید را ثبت کنید.
+- **چرا دکمهٔ همگام‌سازی سهمیه نیاز به `agy.exe` دارد؟**
+  برای حفظ امنیت، برنامه هرگز مستقیم به توکن‌های خام دست نمی‌زند و آمار سهمیه را به‌صورت فقط‌خواندنی از ابزار رسمی `agy.exe usage --json` و `agy.exe models` دریافت می‌کند.
+
+---
+
+## لایسنس
 
 [MIT](LICENSE) © 2026 Rahman Tabeshan
