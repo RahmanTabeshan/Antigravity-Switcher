@@ -1081,8 +1081,8 @@ namespace AntigravitySwitcher
             Cursor = Cursors.Hand;
             TabStop = true;
             AccessibleRole = AccessibleRole.PushButton;
-            Font = Theme.CreateFont(8.1f, FontStyle.Bold);
-            Size = new Size(138, 32);
+            Font = Theme.CreateFont(9.0f, FontStyle.Bold);
+            Size = new Size(140, 32);
         }
 
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
@@ -1119,7 +1119,7 @@ namespace AntigravitySwitcher
             // Status indicator light dot (right in RTL, left in LTR) with subtle glow halo
             float dotSize = 8f;
             float haloSize = 14f;
-            float dotCx = _rtlText ? (Width - 15f) : 15f;
+            float dotCx = _rtlText ? (Width - 14f) : 14f;
             float dotCy = Height / 2f;
             using (var halo = new SolidBrush(Color.FromArgb(62, _dotColor.R, _dotColor.G, _dotColor.B)))
             {
@@ -1131,8 +1131,8 @@ namespace AntigravitySwitcher
             }
 
             Rectangle textRect = _rtlText
-                ? new Rectangle(8, 0, Width - 34, Height)
-                : new Rectangle(26, 0, Width - 34, Height);
+                ? new Rectangle(8, 0, Width - 32, Height)
+                : new Rectangle(24, 0, Width - 32, Height);
             TextFormatFlags tf = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
                                  TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
             if (_rtlText) tf |= TextFormatFlags.RightToLeft;

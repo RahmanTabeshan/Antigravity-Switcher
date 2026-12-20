@@ -3,6 +3,11 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.19.1] - 2026-12-21
+
+### Changed
+- در حالت‌های **سبز** (`به‌روز هستید` / `Up to date`) و **قرمز** (`آپدیت vX.Y.Z` / `Update vX.Y.Z`) عرض دکمهٔ وضعیت آپدیت در هدر به‌صورت دقیق و جمع‌وجورتر تنظیم شد و اندازهٔ فونت متن آن از `8.1pt` به `9.0pt` افزایش یافت.
+
 ## [1.19.0] - 2026-12-21
 
 ### Added
