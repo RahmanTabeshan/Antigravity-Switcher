@@ -1,0 +1,22 @@
+# Build & release artifacts (attach binaries to GitHub Releases instead)
+bin/
+obj/
+release/
+*.exe
+*.pdb
+*.exe.config
+
+# Local profile data, encrypted vaults, backups, configs, and logs (never commit)
+profiles/
+*.dpapi
+*.agylock
+*.bak
+*.tmp
+*.log
+profiles.json
+launcher-config.json
+
+# OS / editor files
+Thumbs.db
+desktop.ini
+.vs/

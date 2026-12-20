@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "account-switcher": {
+      "command": "node",
+      "args": [
+        "{{MCP_SERVER_PATH}}"
+      ]
+    }
+  }
+}

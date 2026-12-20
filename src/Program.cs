@@ -1,0 +1,350 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace AntigravitySwitcher
+{
+    internal static class Program
+    {
+        public static string GetAppVersion()
+        {
+            var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+            if (ver == null) return "1.0.0";
+            return ver.Major + "." + ver.Minor + "." + ver.Build;
+        }
+
+        public static void LogStep(string step)
+        {
+            try
+            {
+                string dir = ProfileStore.GetDefaultRootDir();
+                Directory.CreateDirectory(dir);
+                string logPath = Path.Combine(dir, "switch.log");
+                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " [pid=" + System.Diagnostics.Process.GetCurrentProcess().Id + "] " + step + Environment.NewLine;
+                File.AppendAllText(logPath, line, System.Text.Encoding.UTF8);
+            }
+            catch
+            {
+            }
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern bool AttachConsole(int dwProcessId);
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            var store = new ProfileStore();
+            string warning;
+            SwitcherConfig config = store.Load(out warning);
+            store.RefreshAccountEmails(config);
+
+            Theme.EnsureFontsLoaded();
+            I18n.SetLanguage(config.Language);
+            Theme.ApplyMode(config.ThemeMode);
+
+            if (args != null && args.Length > 0)
+            {
+                string cmd = args[0].Trim().ToLowerInvariant();
+                if (cmd == "--version" || cmd == "-v")
+                {
+                    AttachConsole(-1);
+                    Console.WriteLine(GetAppVersion());
+                    return 0;
+                }
+
+                if (cmd == "--list")
+                {
+                    AttachConsole(-1);
+                    foreach (ProfileItem p in config.Profiles)
+                    {
+                        bool active = string.Equals(p.Id, config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
+                        Console.WriteLine(p.Id + "\t" + p.DisplayName + "\t" + (active ? "active" : "inactive"));
+                    }
+                    return 0;
+                }
+
+                if (cmd == "--status")
+                {
+                    AttachConsole(-1);
+                    string exe = Launcher.FindAntigravityExe(config.AntigravityExePath);
+                    RunningStatus st = ProcessGuard.CheckRunning(exe);
+                    var live = CredentialVault.ReadLiveCredentials();
+                    int liveCount = live.Count;
+                    CredentialVault.ClearEntriesInMemory(live);
+                    Console.WriteLine("running=" + (st.IsRunning ? "true" : "false") +
+                                      ";antigravity=" + st.AntigravityCount +
+                                      ";language_server=" + st.LanguageServerCount +
+                                      ";active=" + config.ActiveProfileId +
+                                      ";live_creds=" + liveCount +
+                                      ";exe=" + (exe ?? ""));
+                    return 0;
+                }
+
+                if (cmd == "--sync-quota")
+                {
+                    AttachConsole(-1);
+                    string targetId = args.Length >= 2 ? args[1].Trim() : config.ActiveProfileId;
+                    ProfileItem target = store.FindById(config, targetId);
+                    if (target == null)
+                    {
+                        Console.WriteLine("ERROR: profile not found: " + targetId);
+                        return 1;
+                    }
+                    string error;
+                    QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(store, config, target, out error);
+                    if (snap == null)
+                    {
+                        Console.WriteLine("ERROR: " + (error ?? "Unknown error"));
+                        return 1;
+                    }
+                    target.Quota = snap;
+                    store.SaveAtomic(config);
+                    Console.WriteLine(target.Id + "\t" + QuotaService.FormatShortSummary(snap));
+                    return 0;
+                }
+
+                if (cmd == "--sync-all")
+                {
+                    AttachConsole(-1);
+                    int okCount = 0;
+                    foreach (ProfileItem p in config.Profiles)
+                    {
+                        string error;
+                        QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(store, config, p, out error);
+                        if (snap != null)
+                        {
+                            p.Quota = snap;
+                            store.SaveAtomic(config);
+                            okCount++;
+                            Console.WriteLine("OK\t" + p.Id + "\t" + QuotaService.FormatShortSummary(snap));
+                        }
+                        else
+                        {
+                            Console.WriteLine("SKIP\t" + p.Id + "\t" + (error ?? ""));
+                        }
+                    }
+                    return okCount > 0 ? 0 : 1;
+                }
+
+                if (cmd == "--switch" && args.Length >= 2)
+                {
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    string targetId = args[1].Trim();
+                    string error;
+                    bool ok = PerformSwitch(store, config, targetId, false, out error, null);
+                    if (!ok && !string.IsNullOrEmpty(error))
+                    {
+                        ModernDialog.ShowInfo(null, "Antigravity Switcher", error, ModernDialogKind.Warning);
+                        return 1;
+                    }
+                    return 0;
+                }
+
+                if (cmd == "--tray")
+                {
+                    return RunGui(store, config, warning, true);
+                }
+            }
+
+            return RunGui(store, config, warning, false);
+        }
+
+        private static int RunGui(ProfileStore store, SwitcherConfig config, string warning, bool startInTray)
+        {
+            bool createdNew;
+            using (var mutex = new Mutex(true, "Local\\AntigravitySwitcher.SingleInstance", out createdNew))
+            {
+                if (!createdNew)
+                {
+                    ModernDialog.ShowInfo(
+                        null,
+                        "Antigravity Switcher",
+                        I18n.T(
+                            "Antigravity Switcher هم‌اکنون در حال اجرا است (ممکن است در System Tray باشد).",
+                            "Antigravity Switcher is already running (it may be minimized to the System Tray)."
+                        ),
+                        ModernDialogKind.Info
+                    );
+                    return 0;
+                }
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new MainForm(store, config, warning, startInTray));
+                return 0;
+            }
+        }
+
+        public static bool PerformSwitch(ProfileStore store, SwitcherConfig config, string profileId, bool silentPrompts, out string errorMessage, IWin32Window owner = null)
+        {
+            errorMessage = null;
+            LogStep("PerformSwitch START target=" + profileId + " silent=" + silentPrompts + " active=" + config.ActiveProfileId);
+            ProfileItem target = store.FindById(config, profileId);
+            if (target == null)
+            {
+                LogStep("FAIL target not found");
+                errorMessage = I18n.T("پروفایل انتخاب‌شده پیدا نشد: ", "Selected profile not found: ") + profileId;
+                return false;
+            }
+
+            string exe = Launcher.FindAntigravityExe(config.AntigravityExePath);
+            if (string.IsNullOrEmpty(exe))
+            {
+                LogStep("FAIL Antigravity.exe not found");
+                errorMessage = I18n.T(
+                    "فایل اجرایی Antigravity.exe پیدا نشد. لطفاً مسیر آن را از دکمهٔ «مسیر برنامه» انتخاب کنید.",
+                    "Antigravity.exe was not found. Please select it using the \"App Path\" button."
+                );
+                return false;
+            }
+
+            // Acquire cross-process lock before touching state or launching another profile
+            using (FileLockHandle lockHandle = ProcessGuard.AcquireLock(store.LockPath, 5000))
+            {
+                if (lockHandle == null)
+                {
+                    LogStep("FAIL lock timeout");
+                    errorMessage = I18n.T(
+                        "یک عملیات جابه‌جایی دیگر در حال انجام است. چند ثانیه بعد دوباره تلاش کنید.",
+                        "Another switch operation is currently in progress. Please try again in a few seconds."
+                    );
+                    return false;
+                }
+                LogStep("Lock acquired");
+
+                RunningStatus running = ProcessGuard.CheckRunning(exe);
+                LogStep("RunningStatus isRunning=" + running.IsRunning + " agy=" + running.AntigravityCount + " ls=" + running.LanguageServerCount);
+                if (running.IsRunning)
+                {
+                    if (!silentPrompts)
+                    {
+                        string displayLabel = config.PrivacyMode && !string.IsNullOrWhiteSpace(target.AccountEmail)
+                            ? Theme.MaskEmail(target.AccountEmail)
+                            : target.DisplayName;
+
+                        bool confirmed = ModernDialog.ShowConfirm(
+                            owner,
+                            I18n.T("بستن امن Antigravity", "Safe Restart Required"),
+                            I18n.T(
+                                "برای جلوگیری از تداخل در سابقهٔ چت‌های مشترک، ابتدا باید \u200EAntigravity\u200E به‌صورت کامل بسته شود.\n\nآیا الان به‌صورت امن بسته شود و با اکانت زیر اجرا شود؟\n\u200E" + displayLabel,
+                                "To avoid conflicts with shared chat history (.gemini), Antigravity must close completely first.\n\nClose it safely now and launch \"" + displayLabel + "\"?"
+                            ),
+                            ModernDialogKind.Question,
+                            I18n.T("بستن و سوییچ", "Close & Switch"),
+                            I18n.T("انصراف", "Cancel"),
+                            false
+                        );
+                        if (!confirmed)
+                        {
+                            LogStep("User cancelled switch dialog");
+                            return false;
+                        }
+                    }
+
+                    string closeErr;
+                    LogStep("Closing gracefully...");
+                    bool closed = ProcessGuard.CloseAntigravityGracefully(exe, 8000, false, out closeErr);
+                    LogStep("Close graceful result=" + closed + (string.IsNullOrEmpty(closeErr) ? "" : (" err=" + closeErr)));
+                    if (!closed)
+                    {
+                        if (!silentPrompts)
+                        {
+                            bool forceConfirmed = ModernDialog.ShowConfirm(
+                                owner,
+                                I18n.T("بستن اجباری", "Force Close"),
+                                closeErr + I18n.T(
+                                    "\n\nآیا مایلید پردازه‌های باقی‌ماندهٔ Antigravity به‌صورت اجباری بسته شوند؟ (تغییرات ذخیره‌نشده ممکن است از دست بروند)",
+                                    "\n\nForce close the remaining Antigravity processes? (Unsaved changes may be lost.)"
+                                ),
+                                ModernDialogKind.Warning,
+                                I18n.T("بستن اجباری", "Force Close"),
+                                I18n.T("انصراف", "Cancel"),
+                                true
+                            );
+                            if (forceConfirmed)
+                            {
+                                closed = ProcessGuard.CloseAntigravityGracefully(exe, 2000, true, out closeErr);
+                                LogStep("Close force result=" + closed);
+                            }
+                        }
+                        if (!closed)
+                        {
+                            LogStep("FAIL Antigravity stayed running");
+                            errorMessage = closeErr;
+                            return false;
+                        }
+                    }
+                }
+
+                // Atomic config + DPAPI credential vault swap with full rollback on failure
+                string previousActiveId = config.ActiveProfileId;
+                string previousLastUsed = target.LastUsedAt;
+                bool isSwitchingProfile = !string.Equals(previousActiveId, target.Id, StringComparison.OrdinalIgnoreCase);
+
+                string outgoingVaultDir = Path.Combine(store.ProfilesDir, ProfileStore.SanitizeProfileId(string.IsNullOrWhiteSpace(previousActiveId) ? "default" : previousActiveId));
+                string targetVaultDir = Path.Combine(store.ProfilesDir, ProfileStore.SanitizeProfileId(target.Id));
+
+                System.Collections.Generic.List<CredentialEntry> liveSnapshot = null;
+                System.Collections.Generic.List<CredentialEntry> targetCreds = null;
+                bool credentialsModified = false;
+
+                try
+                {
+                    if (isSwitchingProfile)
+                    {
+                        // 1. Read live Antigravity credentials strictly into memory
+                        liveSnapshot = CredentialVault.ReadLiveCredentials();
+
+                        // 2. Persist outgoing profile's current session (if non-empty) encrypted with DPAPI
+                        if (liveSnapshot.Count > 0)
+                        {
+                            CredentialVault.SaveVaultAtomic(outgoingVaultDir, liveSnapshot);
+                        }
+
+                        // 3. Load target profile's encrypted vault (null => fresh profile, needs sign-in)
+                        bool recovered;
+                        targetCreds = CredentialVault.LoadVault(targetVaultDir, out recovered);
+
+                        // 4. Swap live Windows Credential Manager entries
+                        CredentialVault.ApplyLiveCredentials(targetCreds);
+                        credentialsModified = true;
+                    }
+
+                    config.ActiveProfileId = target.Id;
+                    target.LastUsedAt = DateTime.UtcNow.ToString("o");
+                    store.SaveAtomic(config);
+                    LogStep("Config saved active=" + target.Id + "; launching Antigravity...");
+
+                    Launcher.LaunchProfile(exe, store, target);
+                    LogStep("PerformSwitch SUCCESS");
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LogStep("EXCEPTION: " + ex.GetType().Name + ": " + ex.Message);
+                    // Rollback live Credential Manager entries if they were modified
+                    if (credentialsModified && liveSnapshot != null)
+                    {
+                        try { CredentialVault.ApplyLiveCredentials(liveSnapshot); } catch { }
+                    }
+
+                    // Rollback active profile state
+                    config.ActiveProfileId = previousActiveId;
+                    target.LastUsedAt = previousLastUsed;
+                    try { store.SaveAtomic(config); } catch { store.RollbackFromBackup(); }
+                    errorMessage = "اجرای پروفایل «" + target.Name + "» ناموفق بود و وضعیت قبلی بازیابی شد:\n" + ex.Message;
+                    return false;
+                }
+                finally
+                {
+                    CredentialVault.ClearEntriesInMemory(liveSnapshot);
+                    CredentialVault.ClearEntriesInMemory(targetCreds);
+                }
+            }
+        }
+    }
+}

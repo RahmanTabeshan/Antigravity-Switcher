@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="archBase" x1="12" y1="16" x2="108" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="28%" stop-color="#FBBF24"/>
+      <stop offset="52%" stop-color="#F97316"/>
+      <stop offset="75%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <!-- Secondary echo arch -->
+  <path d="M10 108 C22 68, 34 10, 48 10 C62 10, 74 68, 86 108 L70 108 C62 82, 55 58, 48 58 C41 58, 34 82, 26 108 Z" fill="#6495ED" opacity="0.46"/>
+  <!-- Primary Antigravity-inspired arch -->
+  <path d="M14 116 C28 72, 46 14, 64 14 C82 14, 100 72, 114 116 L94 116 C85 88, 75 64, 64 64 C53 64, 43 88, 34 116 Z" fill="url(#archBase)"/>
+  <!-- Swap badge -->
+  <circle cx="96" cy="96" r="22" fill="#0F172A" stroke="#F8FAFC" stroke-width="4"/>
+  <path d="M85 90 H107 L101 84" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M107 102 H85 L91 108" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

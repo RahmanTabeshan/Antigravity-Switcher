@@ -1,0 +1,1426 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.IO;
+using System.Windows.Forms;
+
+namespace AntigravitySwitcher
+{
+    internal sealed class KpiCard : Control
+    {
+        private string _title = "";
+        private string _value = "—";
+        private string _sub = "";
+        private Color _accent = Theme.AccentBlue;
+        private bool _valueLtr;
+
+        public KpiCard()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.BgWindow;
+        }
+
+        public void SetData(string title, string value, string sub, Color accent, bool valueLtr)
+        {
+            if (_title == title && _value == value && _sub == sub && _accent == accent && _valueLtr == valueLtr)
+                return;
+            _title = title;
+            _value = value;
+            _sub = sub;
+            _accent = accent;
+            _valueLtr = valueLtr;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            bool rtl = I18n.IsRtl;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath path = Theme.CreateRoundRect(rect, 10))
+            {
+                using (var bg = new SolidBrush(Theme.BgCard)) g.FillPath(bg, path);
+                using (var pen = new Pen(Theme.Border)) g.DrawPath(pen, path);
+            }
+
+            // Tiny accent dot (top-right in RTL, top-left in LTR)
+            int dotX = rtl ? (Width - 20) : 13;
+            using (var db = new SolidBrush(_accent))
+            {
+                g.FillEllipse(db, dotX, 14, 7, 7);
+            }
+
+            using (Font fTitle = Theme.CreateFont(8.1f, FontStyle.Regular))
+            using (Font fVal = _valueLtr ? Theme.CreateMonoFont(9.8f, FontStyle.Bold) : Theme.CreateFont(10.3f, FontStyle.Bold))
+            using (Font fSub = Theme.CreateFont(7.8f, FontStyle.Regular))
+            {
+                Rectangle titleRect = rtl
+                    ? new Rectangle(12, 9, Width - 38, 18)
+                    : new Rectangle(26, 9, Width - 38, 18);
+
+                TextFormatFlags tf = (rtl ? (TextFormatFlags.Right | TextFormatFlags.RightToLeft) : TextFormatFlags.Left) |
+                                     TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+                TextRenderer.DrawText(g, _title, fTitle, titleRect, Theme.TextMuted, tf);
+
+                TextFormatFlags vf = (_valueLtr || !rtl)
+                    ? ((rtl ? TextFormatFlags.Right : TextFormatFlags.Left) | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine)
+                    : (TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                TextRenderer.DrawText(g, _value, fVal, new Rectangle(12, 29, Width - 24, 22), Theme.TextPrimary, vf);
+
+                TextRenderer.DrawText(g, _sub, fSub, new Rectangle(12, 51, Width - 24, 16), Theme.TextSecondary, tf);
+            }
+        }
+    }
+
+    internal sealed class MainForm : Form
+    {
+        private readonly ProfileStore _store;
+        private SwitcherConfig _config;
+
+        private readonly Panel _header;
+        private readonly Panel _body;
+        private readonly Panel _sectionBar;
+        private readonly Panel _dock;
+        private readonly Label _titleLabel;
+        private readonly Panel _versionBadge;
+        private readonly Label _subtitleLabel;
+        private readonly Label _sectionHint;
+        private readonly Label _lblTray;
+        private readonly ModernButton _btnAdd;
+        private readonly ModernButton _btnSync;
+        private readonly ModernButton _btnDataFolder;
+        private readonly ModernButton _btnBrowseExe;
+        private readonly ModernButton _btnPlugin;
+        private readonly ModernSelectBox _themeSelect;
+        private readonly ModernSelectBox _langSelect;
+        private readonly ModernButton _btnPrivacy;
+        private readonly KpiCard _kpiCount;
+        private readonly KpiCard _kpiActive;
+        private readonly KpiCard _kpiQuota;
+        private readonly Panel _kpiRow;
+        private readonly NoHScrollPanel _cardsHost;
+        private readonly Label _sectionLabel;
+        private readonly ModernToggle _trayToggle;
+        private readonly NotifyIcon _trayIcon;
+        private ContextMenuStrip _trayMenu;
+        private readonly Timer _statusTimer;
+
+        private string _lastCardsSignature = "";
+        private readonly HashSet<string> _syncingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private bool _isSyncAllRunning;
+        private bool _allowExit;
+
+        public MainForm(ProfileStore store, SwitcherConfig config, string startupWarning, bool startInTray)
+        {
+            _store = store;
+            _config = config;
+
+            Theme.EnsureFontsLoaded();
+            I18n.SetLanguage(_config.Language);
+            Theme.ApplyMode(_config.ThemeMode);
+
+            Text = "Antigravity Switcher v" + Program.GetAppVersion();
+            StartPosition = FormStartPosition.CenterScreen;
+            MinimumSize = new Size(820, 560);
+            Size = new Size(860, 650);
+            RightToLeft = RightToLeft.No;
+            RightToLeftLayout = false;
+            Font = Theme.CreateFont(9.5f, FontStyle.Regular);
+            BackColor = Theme.BgWindow;
+            ForeColor = Theme.TextPrimary;
+            DoubleBuffered = true;
+
+            Load += (s, e) => Theme.ApplyDarkTitleBar(this);
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
+
+            Icon = Theme.LoadAppIcon();
+
+            // 1. Modern Header Bar (no process status pill; Theme select box pinned far-right!)
+            _header = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 82,
+                BackColor = Theme.BgHeader
+            };
+            Theme.EnableDoubleBuffering(_header);
+            _header.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Theme.Border))
+                {
+                    e.Graphics.DrawLine(pen, 0, _header.Height - 1, _header.Width, _header.Height - 1);
+                }
+            };
+
+            var logoBox = new PictureBox
+            {
+                Image = Theme.CreateAppEmblem(84),
+                Size = new Size(44, 44),
+                SizeMode = PictureBoxSizeMode.Zoom,
+                Location = new Point(19, 19),
+                BackColor = Color.Transparent
+            };
+
+            _titleLabel = new Label
+            {
+                Text = "Antigravity Switcher",
+                ForeColor = Theme.TextPrimary,
+                Font = Theme.CreateMonoFont(13.5f, FontStyle.Bold),
+                AutoSize = true,
+                Location = new Point(72, 16),
+                BackColor = Color.Transparent
+            };
+
+            _versionBadge = new Panel
+            {
+                Size = new Size(56, 22),
+                BackColor = Color.Transparent
+            };
+            Theme.EnableDoubleBuffering(_versionBadge);
+            _versionBadge.Paint += (s, e) =>
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                var rf = new RectangleF(0.5f, 0.5f, _versionBadge.Width - 1.5f, _versionBadge.Height - 1.5f);
+                using (GraphicsPath path = Theme.CreateRoundRect(rf, 10))
+                {
+                    using (var b = new SolidBrush(Theme.VersionBadgeBg)) g.FillPath(b, path);
+                    using (var p = new Pen(Theme.VersionBadgeBorder)) g.DrawPath(p, path);
+                }
+                using (Font vf = Theme.CreateMonoFont(8f, FontStyle.Bold))
+                {
+                    TextRenderer.DrawText(g, "v" + Program.GetAppVersion(), vf, _versionBadge.ClientRectangle,
+                        Theme.AccentCyan, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                }
+            };
+
+            _subtitleLabel = new Label
+            {
+                ForeColor = Theme.TextMuted,
+                Font = Theme.CreateFont(8.4f, FontStyle.Regular),
+                AutoSize = true,
+                Location = new Point(73, 45),
+                BackColor = Color.Transparent,
+                UseMnemonic = false
+            };
+
+            // Far right corner: Modern Theme Select Box (icon + text + chevron)
+            _themeSelect = new ModernSelectBox
+            {
+                Size = new Size(106, 32),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            _themeSelect.Click += (s, e) => ShowThemeMenu();
+
+            // Next to Theme: Language Select Box (flag icon + text + chevron)
+            _langSelect = new ModernSelectBox
+            {
+                Size = new Size(116, 32),
+                IconKind = SelectIcon.FlagIR,
+                IconColor = Theme.AccentCyan,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            _langSelect.Click += (s, e) => ShowLanguageMenu();
+
+            // Next to Language: Privacy toggle pill
+            _btnPrivacy = new ModernButton
+            {
+                Size = new Size(88, 32),
+                Font = Theme.CreateFont(8.2f, FontStyle.Bold),
+                CornerRadius = 9,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            _btnPrivacy.Click += (s, e) => TogglePrivacyMode();
+
+            _header.Controls.AddRange(new Control[]
+            {
+                logoBox, _titleLabel, _versionBadge, _subtitleLabel, _themeSelect, _langSelect, _btnPrivacy
+            });
+
+            Action layoutHeader = () =>
+            {
+                _versionBadge.Location = new Point(_titleLabel.Right + 8, 21);
+                _themeSelect.Location = new Point(_header.ClientSize.Width - 20 - _themeSelect.Width, 25);
+                _langSelect.Location = new Point(_themeSelect.Left - 8 - _langSelect.Width, 25);
+                _btnPrivacy.Location = new Point(_langSelect.Left - 8 - _btnPrivacy.Width, 25);
+            };
+            _header.Layout += (s, e) => layoutHeader();
+            _header.Resize += (s, e) => layoutHeader();
+
+            // 2. Main Body
+            _body = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Theme.BgWindow,
+                Padding = new Padding(20, 16, 20, 12)
+            };
+            Theme.EnableDoubleBuffering(_body);
+
+            _kpiRow = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 76,
+                BackColor = Theme.BgWindow
+            };
+            _kpiQuota = new KpiCard();
+            _kpiActive = new KpiCard();
+            _kpiCount = new KpiCard();
+            _kpiRow.Controls.AddRange(new Control[] { _kpiQuota, _kpiActive, _kpiCount });
+            _kpiRow.Resize += (s, e) => LayoutKpiCards();
+
+            _sectionBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 36,
+                BackColor = Theme.BgWindow
+            };
+            _sectionLabel = new Label
+            {
+                AutoSize = false,
+                Width = 260,
+                Height = 36,
+                Font = Theme.CreateFont(9.5f, FontStyle.Bold),
+                ForeColor = Theme.TextSecondary
+            };
+            _sectionHint = new Label
+            {
+                AutoSize = false,
+                Width = 400,
+                Height = 36,
+                Font = Theme.CreateFont(8f, FontStyle.Regular),
+                ForeColor = Theme.TextMuted
+            };
+            _sectionBar.Controls.Add(_sectionHint);
+            _sectionBar.Controls.Add(_sectionLabel);
+            _sectionBar.Resize += (s, e) => LayoutSectionBar();
+
+            // Vertical-only scrollable cards host (guaranteed ZERO horizontal scrollbar!)
+            _cardsHost = new NoHScrollPanel
+            {
+                BackColor = Theme.BgWindow,
+                Dock = DockStyle.Fill,
+                Padding = new Padding(0, 4, 0, 4)
+            };
+            _cardsHost.Resize += (s, e) => LayoutAccountCards();
+
+            _body.Controls.Add(_cardsHost);
+            _body.Controls.Add(_sectionBar);
+            _body.Controls.Add(_kpiRow);
+
+            // 3. Modern Bottom Dock
+            _dock = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 62,
+                BackColor = Theme.BgDock
+            };
+            Theme.EnableDoubleBuffering(_dock);
+            _dock.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Theme.Border))
+                {
+                    e.Graphics.DrawLine(pen, 0, 0, _dock.Width, 0);
+                }
+            };
+
+            _btnAdd = new ModernButton
+            {
+                Location = new Point(20, 13),
+                Size = new Size(128, 36),
+                Font = Theme.CreateFont(9.6f, FontStyle.Bold),
+                CornerRadius = 9
+            };
+            _btnAdd.Click += (s, e) => AddProfile();
+
+            _btnSync = new ModernButton
+            {
+                Location = new Point(156, 13),
+                Size = new Size(126, 36),
+                CornerRadius = 9
+            };
+            _btnSync.Click += (s, e) => SyncAllProfilesAsync();
+
+            _btnPlugin = new ModernButton
+            {
+                Location = new Point(290, 13),
+                Size = new Size(158, 36),
+                Font = Theme.CreateFont(8.5f, FontStyle.Bold),
+                CornerRadius = 9
+            };
+            _btnPlugin.Click += (s, e) => HandleAntigravityPluginClick();
+
+            _btnDataFolder = new ModernButton
+            {
+                Location = new Point(456, 13),
+                Size = new Size(96, 36),
+                CornerRadius = 9
+            };
+            _btnDataFolder.Click += (s, e) => OpenDataFolder();
+
+            _btnBrowseExe = new ModernButton
+            {
+                Location = new Point(560, 13),
+                Size = new Size(90, 36),
+                CornerRadius = 9
+            };
+            _btnBrowseExe.Click += (s, e) => BrowseAntigravityExe();
+
+            _trayToggle = new ModernToggle
+            {
+                Checked = _config.CloseToTray,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            _trayToggle.CheckedChanged += (s, e) =>
+            {
+                _config.CloseToTray = _trayToggle.Checked;
+                try { _store.SaveAtomic(_config); } catch { }
+            };
+
+            _lblTray = new Label
+            {
+                AutoSize = true,
+                Font = Theme.CreateFont(8.4f, FontStyle.Regular),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Cursor = Cursors.Hand
+            };
+            _lblTray.Click += (s, e) => _trayToggle.Checked = !_trayToggle.Checked;
+
+            _dock.Controls.AddRange(new Control[]
+            {
+                _btnAdd, _btnSync, _btnPlugin, _btnDataFolder, _btnBrowseExe, _trayToggle, _lblTray
+            });
+
+            _dock.Layout += (s, e) => LayoutDock();
+            _dock.Resize += (s, e) => LayoutDock();
+
+            Controls.Add(_body);
+            Controls.Add(_dock);
+            Controls.Add(_header);
+
+            _trayMenu = Theme.CreateDarkMenu();
+            _trayIcon = new NotifyIcon
+            {
+                Icon = Icon,
+                Text = "Antigravity Switcher v" + Program.GetAppVersion(),
+                ContextMenuStrip = _trayMenu,
+                Visible = true
+            };
+            _trayIcon.DoubleClick += (s, e) => RestoreFromTray();
+
+            // Auto-detect newly signed-in Gmail display names every 2.5s
+            _statusTimer = new Timer { Interval = 2500 };
+            _statusTimer.Tick += (s, e) =>
+            {
+                if (_store.RefreshAccountEmails(_config))
+                {
+                    RefreshProfilesUi(true);
+                }
+            };
+            _statusTimer.Start();
+
+            ApplyThemeAndLanguage();
+
+            if (!string.IsNullOrEmpty(startupWarning))
+            {
+                Shown += (s, e) => ModernDialog.ShowInfo(this, Text, startupWarning, ModernDialogKind.Warning);
+            }
+
+            if (startInTray)
+            {
+                WindowState = FormWindowState.Minimized;
+                ShowInTaskbar = false;
+                Shown += (s, e) => Hide();
+            }
+        }
+
+        private void LayoutDock()
+        {
+            _trayToggle.Location = new Point(_dock.ClientSize.Width - 20 - _trayToggle.Width, 21);
+            _lblTray.Location = new Point(_trayToggle.Left - 8 - _lblTray.Width, 22);
+        }
+
+        private void LayoutSectionBar()
+        {
+            int w = _sectionBar.ClientSize.Width;
+            bool rtl = I18n.IsRtl;
+            if (rtl)
+            {
+                _sectionLabel.SetBounds(w - 260, 0, 260, 36);
+                _sectionLabel.TextAlign = ContentAlignment.BottomLeft; // WinForms mirrors Left<->Right when RightToLeft.Yes
+                _sectionLabel.RightToLeft = RightToLeft.Yes;
+                _sectionLabel.Padding = new Padding(0, 0, 0, 4);
+
+                _sectionHint.SetBounds(0, 0, Math.Max(100, w - 270), 36);
+                _sectionHint.TextAlign = ContentAlignment.BottomRight; // Mirrors to Left edge
+                _sectionHint.RightToLeft = RightToLeft.Yes;
+                _sectionHint.Padding = new Padding(0, 0, 0, 5);
+            }
+            else
+            {
+                _sectionLabel.SetBounds(0, 0, 260, 36);
+                _sectionLabel.TextAlign = ContentAlignment.BottomLeft;
+                _sectionLabel.RightToLeft = RightToLeft.No;
+                _sectionLabel.Padding = new Padding(0, 0, 0, 4);
+
+                _sectionHint.SetBounds(270, 0, Math.Max(100, w - 270), 36);
+                _sectionHint.TextAlign = ContentAlignment.BottomRight;
+                _sectionHint.RightToLeft = RightToLeft.No;
+                _sectionHint.Padding = new Padding(0, 0, 0, 5);
+            }
+        }
+
+        private void LayoutKpiCards()
+        {
+            int totalW = _kpiRow.ClientSize.Width;
+            if (totalW <= 0) return;
+            int gap = 12;
+            int cardW = (totalW - (gap * 2)) / 3;
+            int h = _kpiRow.ClientSize.Height;
+
+            if (I18n.IsRtl)
+            {
+                _kpiQuota.SetBounds(0, 0, cardW, h);
+                _kpiActive.SetBounds(cardW + gap, 0, cardW, h);
+                _kpiCount.SetBounds((cardW + gap) * 2, 0, totalW - ((cardW + gap) * 2), h);
+            }
+            else
+            {
+                _kpiCount.SetBounds(0, 0, cardW, h);
+                _kpiActive.SetBounds(cardW + gap, 0, cardW, h);
+                _kpiQuota.SetBounds((cardW + gap) * 2, 0, totalW - ((cardW + gap) * 2), h);
+            }
+        }
+
+        private void LayoutAccountCards()
+        {
+            // Compute card width accurately accounting for vertical scrollbar so horizontal scroll NEVER triggers
+            int totalContentH = 8;
+            foreach (Control c in _cardsHost.Controls)
+            {
+                if (c is AccountCard) totalContentH += c.Height + 10;
+            }
+            bool needsVScroll = totalContentH > _cardsHost.ClientSize.Height;
+            int reserve = needsVScroll ? (SystemInformation.VerticalScrollBarWidth + 4) : 2;
+            int availW = Math.Max(280, _cardsHost.Width - reserve);
+
+            int y = 4 - _cardsHost.VerticalScroll.Value;
+            int idx = 0;
+            int topStart = 4;
+            _cardsHost.SuspendLayout();
+            try
+            {
+                // Keep WinForms AutoScroll coordinates consistent (do not manually subtract scroll value inside Bounds if AutoScroll is active)
+                y = topStart - _cardsHost.VerticalScroll.Value;
+                int docY = 4;
+                foreach (Control c in _cardsHost.Controls)
+                {
+                    var card = c as AccountCard;
+                    if (card == null) continue;
+                    int drawY = docY + _cardsHost.AutoScrollPosition.Y;
+                    card.SetBounds(0, drawY, availW, card.Height);
+                    docY += card.Height + 10;
+                    idx++;
+                }
+                _cardsHost.AutoScrollMinSize = new Size(0, docY);
+            }
+            finally
+            {
+                _cardsHost.ResumeLayout(false);
+            }
+        }
+
+        private void OnSystemPreferenceChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+        {
+            if (!string.Equals(Theme.NormalizeMode(_config.ThemeMode), "system", StringComparison.Ordinal)) return;
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    Theme.ApplyMode("system");
+                    ApplyThemeAndLanguage();
+                }));
+            }
+            catch { }
+        }
+
+        private void ShowThemeMenu()
+        {
+            var menu = Theme.CreateDarkMenu();
+            string cur = Theme.NormalizeMode(_config.ThemeMode);
+
+            Action<string, string, SelectIcon> addChoice = (modeKey, label, iconKind) =>
+            {
+                bool active = cur == modeKey;
+                Color ic = active ? Theme.AccentBlue : Theme.TextSecondary;
+                var item = new ToolStripMenuItem(label, Theme.CreateVectorIconBitmap(iconKind, ic, 16));
+                if (active)
+                {
+                    item.Font = Theme.CreateFont(9f, FontStyle.Bold);
+                    item.ForeColor = Theme.AccentBlue;
+                }
+                item.Click += (s, e) => SetThemeMode(modeKey);
+                menu.Items.Add(item);
+            };
+
+            addChoice("dark", I18n.T("تاریک (Dark)", "Dark"), SelectIcon.Moon);
+            addChoice("light", I18n.T("روشن (Light)", "Light"), SelectIcon.Sun);
+            addChoice("system", I18n.T("مطابق سیستم (System)", "System"), SelectIcon.Monitor);
+
+            int menuX = _themeSelect.Right - Math.Max(menu.PreferredSize.Width, _themeSelect.Width);
+            menu.Show(PointToScreen(new Point(_header.Left + menuX, _header.Top + _themeSelect.Bottom + 4)));
+        }
+
+        private void ShowLanguageMenu()
+        {
+            var menu = Theme.CreateDarkMenu();
+            menu.ImageScalingSize = new Size(18, 14);
+            string cur = I18n.Normalize(_config.Language);
+
+            Action<string, string, SelectIcon> addLang = (langKey, label, flagIcon) =>
+            {
+                bool active = cur == langKey;
+                var item = new ToolStripMenuItem(label, Theme.CreateVectorIconBitmap(flagIcon, Color.White, 18));
+                if (active)
+                {
+                    item.Font = Theme.CreateFont(9f, FontStyle.Bold);
+                    item.ForeColor = Theme.AccentBlue;
+                }
+                item.Click += (s, e) => SetLanguage(langKey);
+                menu.Items.Add(item);
+            };
+
+            addLang("fa", "فارسی (Persian)", SelectIcon.FlagIR);
+            addLang("en", "English", SelectIcon.FlagGB);
+
+            int menuX = _langSelect.Right - Math.Max(menu.PreferredSize.Width, _langSelect.Width);
+            menu.Show(PointToScreen(new Point(_header.Left + menuX, _header.Top + _langSelect.Bottom + 4)));
+        }
+
+        private void SetThemeMode(string mode)
+        {
+            string normalized = Theme.NormalizeMode(mode);
+            _config.ThemeMode = normalized;
+            try { _store.SaveAtomic(_config); } catch { }
+            Theme.ApplyMode(normalized);
+            ApplyThemeAndLanguage();
+        }
+
+        private void SetLanguage(string lang)
+        {
+            string normalized = I18n.Normalize(lang);
+            _config.Language = normalized;
+            try { _store.SaveAtomic(_config); } catch { }
+            I18n.SetLanguage(normalized);
+            ApplyThemeAndLanguage();
+        }
+
+        private void ApplyThemeAndLanguage()
+        {
+            SuspendLayout();
+            try
+            {
+                Theme.ApplyDarkTitleBar(this);
+
+                BackColor = Theme.BgWindow;
+                ForeColor = Theme.TextPrimary;
+                _header.BackColor = Theme.BgHeader;
+                _body.BackColor = Theme.BgWindow;
+                _kpiRow.BackColor = Theme.BgWindow;
+                _sectionBar.BackColor = Theme.BgWindow;
+                _cardsHost.BackColor = Theme.BgWindow;
+                _dock.BackColor = Theme.BgDock;
+
+                _titleLabel.ForeColor = Theme.TextPrimary;
+                _subtitleLabel.ForeColor = Theme.TextMuted;
+                _subtitleLabel.RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No;
+                _subtitleLabel.Text = I18n.T(
+                    "جابه‌جایی امن بین اکانت‌ها با سابقهٔ چت، فضای کاری و تنظیمات مشترک",
+                    "Safe multi-account switching with shared chat history & workspaces"
+                );
+
+                _sectionLabel.ForeColor = Theme.TextSecondary;
+                _sectionHint.ForeColor = Theme.TextMuted;
+                _sectionHint.Text = I18n.T(
+                    "دابل‌کلیک برای سوییچ  •  راست‌کلیک یا «⋯» برای ابزارهای بیشتر",
+                    "Double-click to switch  •  Right-click or ⋯ for more options"
+                );
+
+                // Theme Select Box
+                string mode = Theme.NormalizeMode(_config.ThemeMode);
+                _themeSelect.Text = I18n.ThemeModeLabel(mode);
+                _themeSelect.IconKind = mode == "light" ? SelectIcon.Sun : (mode == "system" ? SelectIcon.Monitor : SelectIcon.Moon);
+                _themeSelect.IconColor = mode == "light" ? Theme.AccentAmber : (mode == "system" ? Theme.AccentBlue : Theme.AccentIndigo);
+                _themeSelect.Invalidate();
+
+                // Language Select Box with country flag
+                _langSelect.Text = I18n.LanguageLabel(_config.Language);
+                _langSelect.IconKind = I18n.IsEnglish ? SelectIcon.FlagGB : SelectIcon.FlagIR;
+                _langSelect.IconColor = Theme.AccentCyan;
+                _langSelect.Invalidate();
+
+                // Privacy toggle button
+                _btnPrivacy.RtlText = I18n.IsRtl;
+                _btnPrivacy.Text = _config.PrivacyMode ? I18n.T("نمایش ایمیل", "Show Emails") : I18n.T("مخفی‌سازی", "Hide Emails");
+                _btnPrivacy.FillColor = _config.PrivacyMode ? Theme.AccentAmberBg : Theme.BgSurface;
+                _btnPrivacy.HoverFillColor = _config.PrivacyMode ? Theme.PrivacyActiveHover : Theme.BgCardHover;
+                _btnPrivacy.BorderColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.Border;
+                _btnPrivacy.TextColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.TextSecondary;
+
+                // Bottom dock buttons
+                _btnAdd.RtlText = I18n.IsRtl;
+                _btnAdd.Text = I18n.T("افزودن اکانت", "Add Account");
+                _btnAdd.Font = Theme.CreateFont(9.6f, FontStyle.Bold);
+                _btnAdd.FillColor = Theme.PrimaryGreenFill;
+                _btnAdd.HoverFillColor = Theme.PrimaryGreenHover;
+                _btnAdd.BorderColor = Theme.PrimaryGreenFill;
+                _btnAdd.TextColor = Color.White;
+
+                _btnSync.RtlText = I18n.IsRtl;
+                _btnSync.Enabled = !_isSyncAllRunning;
+                _btnSync.Text = _isSyncAllRunning
+                    ? I18n.T("در حال به‌روزرسانی…", "Syncing…")
+                    : I18n.T("همگام‌سازی همه", "Sync All");
+                _btnSync.FillColor = Theme.BgSurface;
+                _btnSync.HoverFillColor = Theme.BgCardHover;
+                _btnSync.BorderColor = Theme.BorderStrong;
+                _btnSync.TextColor = Theme.TextPrimary;
+
+                UpdatePluginButtonAppearance();
+
+                _btnDataFolder.RtlText = I18n.IsRtl;
+                _btnDataFolder.Text = I18n.T("پوشهٔ داده‌ها", "Data Folder");
+                _btnDataFolder.FillColor = Theme.BgSurface;
+                _btnDataFolder.HoverFillColor = Theme.BgCardHover;
+                _btnDataFolder.BorderColor = Theme.Border;
+                _btnDataFolder.TextColor = Theme.TextSecondary;
+
+                _btnBrowseExe.RtlText = I18n.IsRtl;
+                _btnBrowseExe.Text = I18n.T("مسیر برنامه", "App Path");
+                _btnBrowseExe.FillColor = Theme.BgSurface;
+                _btnBrowseExe.HoverFillColor = Theme.BgCardHover;
+                _btnBrowseExe.BorderColor = Theme.Border;
+                _btnBrowseExe.TextColor = Theme.TextSecondary;
+
+                _lblTray.ForeColor = Theme.TextSecondary;
+                _lblTray.RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No;
+                _lblTray.Text = I18n.T("ماندن در Tray", "Keep in Tray");
+
+                _kpiCount.BackColor = Theme.BgWindow;
+                _kpiActive.BackColor = Theme.BgWindow;
+                _kpiQuota.BackColor = Theme.BgWindow;
+
+                _trayMenu = Theme.CreateDarkMenu();
+                _trayIcon.ContextMenuStrip = _trayMenu;
+
+                LayoutSectionBar();
+                LayoutKpiCards();
+                LayoutDock();
+
+                RefreshProfilesUi(true);
+                Invalidate(true);
+            }
+            finally
+            {
+                ResumeLayout(true);
+            }
+        }
+
+        private void TogglePrivacyMode()
+        {
+            _config.PrivacyMode = !_config.PrivacyMode;
+            try { _store.SaveAtomic(_config); } catch { }
+
+            _btnPrivacy.Text = _config.PrivacyMode ? I18n.T("نمایش ایمیل", "Show Emails") : I18n.T("مخفی‌سازی", "Hide Emails");
+            _btnPrivacy.FillColor = _config.PrivacyMode ? Theme.AccentAmberBg : Theme.BgSurface;
+            _btnPrivacy.HoverFillColor = _config.PrivacyMode ? Theme.PrivacyActiveHover : Theme.BgCardHover;
+            _btnPrivacy.BorderColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.Border;
+            _btnPrivacy.TextColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.TextSecondary;
+
+            RefreshProfilesUi(true);
+        }
+
+        private string ComputeCardsSignature()
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append(_config.ActiveProfileId).Append('|')
+              .Append(_config.PrivacyMode ? "1" : "0").Append('|')
+              .Append(I18n.CurrentLanguage).Append('|')
+              .Append(Theme.IsDark ? "D" : "L").Append('|');
+            foreach (ProfileItem p in _config.Profiles)
+            {
+                sb.Append(p.Id).Append(',')
+                  .Append(p.Name).Append(',')
+                  .Append(p.AccountEmail).Append(',')
+                  .Append(p.Description).Append(',')
+                  .Append(p.ColorHex).Append(',')
+                  .Append(p.LastUsedAt).Append(',')
+                  .Append(p.Quota != null ? p.Quota.UpdatedAt : "")
+                  .Append(';');
+            }
+            return sb.ToString();
+        }
+
+        private void RefreshProfilesUi(bool forceRebuild)
+        {
+            _store.RefreshAccountEmails(_config);
+            UpdateKpiCards();
+            RebuildTrayMenu();
+
+            string sig = ComputeCardsSignature();
+            if (!forceRebuild && sig == _lastCardsSignature) return;
+            _lastCardsSignature = sig;
+
+            _sectionLabel.Text = I18n.T("اکانت‌های ذخیره‌شده (", "Saved Accounts (") + _config.Profiles.Count + ")";
+
+            _cardsHost.SuspendLayout();
+            try
+            {
+                foreach (Control old in _cardsHost.Controls) old.Dispose();
+                _cardsHost.Controls.Clear();
+
+                var ordered = new List<ProfileItem>(_config.Profiles);
+                ordered.Sort((a, b) =>
+                {
+                    bool aAct = string.Equals(a.Id, _config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
+                    bool bAct = string.Equals(b.Id, _config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
+                    if (aAct && !bAct) return -1;
+                    if (!aAct && bAct) return 1;
+                    return 0;
+                });
+
+                foreach (ProfileItem p in ordered)
+                {
+                    ProfileItem capture = p;
+                    bool isActive = string.Equals(p.Id, _config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
+                    var card = new AccountCard(p, isActive, _config.PrivacyMode)
+                    {
+                        IsSyncing = _syncingIds.Contains(p.Id)
+                    };
+                    card.SwitchRequested += (s, e) => SwitchToProfile(capture);
+                    card.SyncRequested += (s, e) => SyncSingleProfileAsync(capture);
+                    card.DetailsRequested += (s, e) => ShowQuotaDetails(capture);
+                    card.MenuRequested += (s, screenPt) => ShowCardContextMenu(capture, isActive, screenPt);
+                    _cardsHost.Controls.Add(card);
+                }
+            }
+            finally
+            {
+                _cardsHost.ResumeLayout(true);
+                LayoutAccountCards();
+            }
+        }
+
+        private void UpdateKpiCards()
+        {
+            int total = _config.Profiles.Count;
+            int signedIn = 0;
+            ProfileItem active = null;
+            foreach (ProfileItem p in _config.Profiles)
+            {
+                if (!string.IsNullOrWhiteSpace(p.AccountEmail)) signedIn++;
+                if (string.Equals(p.Id, _config.ActiveProfileId, StringComparison.OrdinalIgnoreCase)) active = p;
+            }
+
+            _kpiCount.SetData(
+                I18n.T("تعداد اکانت‌ها", "Accounts"),
+                I18n.ProfilesCount(total),
+                I18n.ConnectedCount(signedIn),
+                Theme.AccentIndigo,
+                false
+            );
+
+            if (active != null)
+            {
+                bool hasEmail = !string.IsNullOrWhiteSpace(active.AccountEmail);
+                string activeLabel = hasEmail
+                    ? (_config.PrivacyMode ? Theme.MaskEmail(active.AccountEmail) : active.AccountEmail)
+                    : active.Name;
+                string activeSub = !string.IsNullOrWhiteSpace(active.Description)
+                    ? active.Description
+                    : (active.IsDefaultSystemProfile
+                        ? I18n.T("پروفایل پیش‌فرض سیستم", "Default system profile")
+                        : I18n.T("پروفایل مجزا", "Isolated profile"));
+
+                _kpiActive.SetData(
+                    I18n.T("اکانت فعال", "Active Account"),
+                    activeLabel,
+                    activeSub,
+                    Theme.AccentGreen,
+                    hasEmail
+                );
+
+                string qSummary = QuotaService.FormatShortSummary(active.Quota);
+                int modelCount = active.Quota != null
+                    ? QuotaService.GetDistinctBaseModels(active.Quota.AvailableModels).Count
+                    : 0;
+                string qSub = (active.Quota != null && !string.IsNullOrWhiteSpace(active.Quota.UpdatedAt))
+                    ? ((modelCount > 0 ? (I18n.ModelsCount(modelCount) + "  •  ") : "") +
+                       I18n.T("به‌روزرسانی: ", "Updated: ") + Theme.FormatRelativePast(active.Quota.UpdatedAt))
+                    : I18n.T("دکمهٔ همگام‌سازی را بزنید", "Click Sync Quota");
+
+                _kpiQuota.SetData(
+                    I18n.T("سهمیهٔ اکانت فعال", "Active Quota"),
+                    string.IsNullOrEmpty(qSummary) ? I18n.T("همگام‌سازی نشده", "Not synced") : qSummary,
+                    qSub,
+                    Theme.AccentCyan,
+                    false
+                );
+            }
+        }
+
+        private void ShowCardContextMenu(ProfileItem p, bool isActive, Point screenPt)
+        {
+            var menu = Theme.CreateDarkMenu();
+            menu.ShowImageMargin = false;
+
+            if (!isActive)
+            {
+                var switchItem = new ToolStripMenuItem(I18n.T("سوییچ و اجرا", "Switch & Launch"));
+                switchItem.Font = Theme.CreateFont(9f, FontStyle.Bold);
+                switchItem.Click += (s, e) => SwitchToProfile(p);
+                menu.Items.Add(switchItem);
+            }
+
+            var syncItem = new ToolStripMenuItem(I18n.T("به‌روزرسانی سهمیه و مدل‌ها", "Refresh Quota & Models"));
+            syncItem.Font = isActive ? Theme.CreateFont(9f, FontStyle.Bold) : Theme.CreateFont(9f, FontStyle.Regular);
+            syncItem.Click += (s, e) => SyncSingleProfileAsync(p);
+            menu.Items.Add(syncItem);
+
+            var detailItem = new ToolStripMenuItem(I18n.T("جزئیات سهمیه و مدل‌ها", "Quota & Models Details"));
+            detailItem.Click += (s, e) => ShowQuotaDetails(p);
+            menu.Items.Add(detailItem);
+
+            var editItem = new ToolStripMenuItem(I18n.T("ویرایش رنگ و یادداشت", "Edit Color & Note"));
+            editItem.Click += (s, e) => EditProfile(p);
+            menu.Items.Add(editItem);
+
+            menu.Items.Add(new ToolStripSeparator());
+
+            var scDesktop = new ToolStripMenuItem(I18n.T("ساخت شورتکات دسکتاپ", "Create Desktop Shortcut"));
+            scDesktop.Click += (s, e) => CreateShortcut(p, false);
+            menu.Items.Add(scDesktop);
+
+            var scStart = new ToolStripMenuItem(I18n.T("ساخت شورتکات منوی استارت", "Create Start Menu Shortcut"));
+            scStart.Click += (s, e) => CreateShortcut(p, true);
+            menu.Items.Add(scStart);
+
+            var openDir = new ToolStripMenuItem(I18n.T("بازکردن پوشهٔ پروفایل", "Open Profile Folder"));
+            openDir.Click += (s, e) =>
+            {
+                try
+                {
+                    string dir = _store.GetProfileDataDir(p);
+                    if (Directory.Exists(dir)) Process.Start("explorer.exe", dir);
+                }
+                catch { }
+            };
+            menu.Items.Add(openDir);
+
+            if (!p.IsDefaultSystemProfile)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                var delItem = new ToolStripMenuItem(I18n.T("حذف از لیست", "Remove from List"));
+                delItem.ForeColor = Theme.AccentRed;
+                delItem.Click += (s, e) => DeleteProfile(p);
+                menu.Items.Add(delItem);
+            }
+
+            menu.Show(screenPt);
+        }
+
+        private void RebuildTrayMenu()
+        {
+            _trayMenu.ShowImageMargin = false;
+            _trayMenu.Items.Clear();
+
+            var openItem = new ToolStripMenuItem(I18n.T("بازکردن Antigravity Switcher", "Open Antigravity Switcher"));
+            openItem.Font = Theme.CreateFont(9f, FontStyle.Bold);
+            openItem.Click += (s, e) => RestoreFromTray();
+            _trayMenu.Items.Add(openItem);
+            _trayMenu.Items.Add(new ToolStripSeparator());
+
+            foreach (ProfileItem p in _config.Profiles)
+            {
+                ProfileItem capture = p;
+                bool isActive = string.Equals(p.Id, _config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
+                string label = !string.IsNullOrWhiteSpace(p.AccountEmail) && _config.PrivacyMode
+                    ? Theme.MaskEmail(p.AccountEmail)
+                    : p.DisplayName;
+                var item = new ToolStripMenuItem((isActive ? "● " : "") + label);
+                if (isActive) item.ForeColor = Theme.AccentGreen;
+                item.Click += (s, e) =>
+                {
+                    string err;
+                    bool ok = Program.PerformSwitch(_store, _config, capture.Id, true, out err);
+                    if (!ok && !string.IsNullOrEmpty(err))
+                    {
+                        _trayIcon.ShowBalloonTip(4000, "Antigravity Switcher", err, ToolTipIcon.Warning);
+                    }
+                    RefreshProfilesUi(true);
+                };
+                _trayMenu.Items.Add(item);
+            }
+
+            _trayMenu.Items.Add(new ToolStripSeparator());
+            var exitItem = new ToolStripMenuItem(I18n.T("خروج کامل", "Exit"));
+            exitItem.ForeColor = Theme.AccentRed;
+            exitItem.Click += (s, e) =>
+            {
+                _allowExit = true;
+                _trayIcon.Visible = false;
+                Application.Exit();
+            };
+            _trayMenu.Items.Add(exitItem);
+        }
+
+        private void AddProfile()
+        {
+            try
+            {
+                ProfileItem added = _store.AddBlankProfile(_config);
+                RefreshProfilesUi(true);
+
+                bool switchNow = ModernDialog.ShowConfirm(
+                    this,
+                    I18n.T("افزودن اکانت", "Add Account"),
+                    I18n.T(
+                        "پروفایل جدید ساخته شد. پس از ورود در Antigravity، ایمیل جیمیل به‌صورت خودکار نمایش داده می‌شود.\n\nآیا الان برای ورود به اکانت جدید سوییچ شود؟",
+                        "New profile created. After signing in to Antigravity, your Gmail address will appear automatically.\n\nSwitch now to sign in?"
+                    ),
+                    ModernDialogKind.Success,
+                    I18n.T("سوییچ و ورود", "Switch & Sign In"),
+                    I18n.T("فعلاً نه", "Later"),
+                    false
+                );
+                if (switchNow)
+                {
+                    SwitchToProfile(added);
+                }
+            }
+            catch (Exception ex)
+            {
+                ModernDialog.ShowInfo(this, Text, I18n.T("افزودن پروفایل ناموفق بود:\n", "Failed to add profile:\n") + ex.Message,
+                    ModernDialogKind.Error);
+            }
+        }
+
+        private void EditProfile(ProfileItem p)
+        {
+            using (var dlg = new ProfileEditDialog(p, _config.PrivacyMode))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    _store.UpdateProfile(_config, p.Id, p.Name, dlg.ProfileNote, dlg.ProfileColorHex);
+                    RefreshProfilesUi(true);
+                }
+                catch (Exception ex)
+                {
+                    ModernDialog.ShowInfo(this, Text, I18n.T("ذخیرهٔ تغییرات ناموفق بود:\n", "Failed to save changes:\n") + ex.Message,
+                        ModernDialogKind.Error);
+                }
+            }
+        }
+
+        private void DeleteProfile(ProfileItem p)
+        {
+            if (p.IsDefaultSystemProfile) return;
+            bool confirm = ModernDialog.ShowConfirm(
+                this,
+                I18n.T("حذف پروفایل", "Remove Profile"),
+                I18n.T(
+                    "آیا پروفایل «" + p.DisplayName + "» از لیست حذف شود؟\n\nپوشهٔ دادهٔ پروفایل برای ایمنی دست‌نخورده باقی می‌ماند.",
+                    "Remove profile \"" + p.DisplayName + "\" from the list?\n\nIts profile folder will be kept intact for safety."
+                ),
+                ModernDialogKind.Warning,
+                I18n.T("حذف از لیست", "Remove"),
+                I18n.T("انصراف", "Cancel"),
+                true
+            );
+            if (!confirm) return;
+
+            try
+            {
+                _store.RemoveProfileFromList(_config, p.Id, false);
+                RefreshProfilesUi(true);
+            }
+            catch (Exception ex)
+            {
+                ModernDialog.ShowInfo(this, Text, I18n.T("حذف پروفایل ناموفق بود:\n", "Failed to remove profile:\n") + ex.Message,
+                    ModernDialogKind.Error);
+            }
+        }
+
+        private void SwitchToProfile(ProfileItem p)
+        {
+            string error;
+            bool ok = Program.PerformSwitch(_store, _config, p.Id, false, out error, this);
+            if (!ok && !string.IsNullOrEmpty(error))
+            {
+                ModernDialog.ShowInfo(this, Text, error, ModernDialogKind.Warning);
+            }
+            RefreshProfilesUi(true);
+        }
+
+        private void SyncSingleProfileAsync(ProfileItem profile)
+        {
+            if (profile == null || _isSyncAllRunning || _syncingIds.Contains(profile.Id)) return;
+
+            _syncingIds.Add(profile.Id);
+            SetCardSyncingState(profile.Id, true);
+
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string err;
+                QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(_store, _config, profile, out err);
+                if (IsDisposed || !IsHandleCreated) return;
+
+                try
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        _syncingIds.Remove(profile.Id);
+                        if (snap != null)
+                        {
+                            profile.Quota = snap;
+                            try { _store.SaveAtomic(_config); } catch { }
+                            RefreshProfilesUi(true);
+                        }
+                        else
+                        {
+                            SetCardSyncingState(profile.Id, false);
+                            if (!string.IsNullOrEmpty(err))
+                            {
+                                ModernDialog.ShowInfo(this, I18n.T("به‌روزرسانی سهمیه", "Refresh Quota"), err, ModernDialogKind.Warning);
+                            }
+                        }
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        private void SyncAllProfilesAsync()
+        {
+            if (_isSyncAllRunning) return;
+            var targets = new List<ProfileItem>(_config.Profiles);
+            if (targets.Count == 0) return;
+
+            _isSyncAllRunning = true;
+            _btnSync.Enabled = false;
+            _btnSync.Text = I18n.T("در حال به‌روزرسانی…", "Syncing…");
+
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                int okCount = 0;
+                int skipCount = 0;
+                var failedNotes = new List<string>();
+
+                foreach (ProfileItem p in targets)
+                {
+                    ProfileItem capture = p;
+                    if (IsDisposed || !IsHandleCreated) return;
+                    try
+                    {
+                        BeginInvoke(new Action(() =>
+                        {
+                            _syncingIds.Add(capture.Id);
+                            SetCardSyncingState(capture.Id, true);
+                        }));
+                    }
+                    catch { }
+
+                    string err;
+                    QuotaSnapshot snap = QuotaService.FetchQuotaForProfile(_store, _config, capture, out err);
+                    if (snap != null)
+                    {
+                        capture.Quota = snap;
+                        try { _store.SaveAtomic(_config); } catch { }
+                        okCount++;
+                    }
+                    else
+                    {
+                        skipCount++;
+                        if (!string.IsNullOrEmpty(err))
+                        {
+                            failedNotes.Add(capture.DisplayName + ": " + err);
+                        }
+                    }
+
+                    if (IsDisposed || !IsHandleCreated) return;
+                    try
+                    {
+                        BeginInvoke(new Action(() =>
+                        {
+                            _syncingIds.Remove(capture.Id);
+                            RefreshProfilesUi(true);
+                        }));
+                    }
+                    catch { }
+                }
+
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        _isSyncAllRunning = false;
+                        _btnSync.Enabled = true;
+                        _btnSync.Text = I18n.T("همگام‌سازی همه", "Sync All");
+                        RefreshProfilesUi(true);
+
+                        string summary = I18n.T(
+                            okCount + " از " + targets.Count + " اکانت با موفقیت به‌روزرسانی شدند.",
+                            "Updated " + okCount + " of " + targets.Count + " accounts."
+                        );
+                        if (skipCount > 0 && failedNotes.Count > 0)
+                        {
+                            summary += "\n\n" + string.Join("\n", failedNotes.ToArray());
+                        }
+                        ModernDialog.ShowInfo(
+                            this,
+                            I18n.T("همگام‌سازی همه", "Sync All"),
+                            summary,
+                            okCount > 0 ? ModernDialogKind.Success : ModernDialogKind.Warning
+                        );
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        private void SetCardSyncingState(string profileId, bool syncing)
+        {
+            foreach (Control c in _cardsHost.Controls)
+            {
+                var card = c as AccountCard;
+                if (card != null && string.Equals(card.Profile.Id, profileId, StringComparison.OrdinalIgnoreCase))
+                {
+                    card.IsSyncing = syncing;
+                }
+            }
+        }
+
+        private void ShowQuotaDetails(ProfileItem p)
+        {
+            using (var dlg = new QuotaDetailDialog(p, _config.PrivacyMode))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void CreateShortcut(ProfileItem p, bool onStartMenu)
+        {
+            try
+            {
+                string switcherExe = Application.ExecutablePath;
+                string agyExe = Launcher.FindAntigravityExe(_config.AntigravityExePath);
+                string created = ShortcutHelper.CreateProfileShortcut(p, switcherExe, agyExe, onStartMenu);
+                ModernDialog.ShowInfo(this, Text, I18n.T("شورتکات ساخته شد:\n", "Shortcut created:\n") + created,
+                    ModernDialogKind.Success);
+            }
+            catch (Exception ex)
+            {
+                ModernDialog.ShowInfo(this, Text, I18n.T("ساخت شورتکات ناموفق بود:\n", "Failed to create shortcut:\n") + ex.Message,
+                    ModernDialogKind.Error);
+            }
+        }
+
+        private void UpdatePluginButtonAppearance()
+        {
+            bool installed = PluginInstaller.IsInstalled();
+            _btnPlugin.RtlText = I18n.IsRtl;
+            if (installed)
+            {
+                _btnPlugin.Text = I18n.T("شورتکات Antigravity ✓", "In Antigravity ✓");
+                _btnPlugin.FillColor = Theme.AccentGreenBg;
+                _btnPlugin.HoverFillColor = Theme.BgCardHover;
+                _btnPlugin.BorderColor = Theme.AccentGreen;
+                _btnPlugin.TextColor = Theme.AccentGreen;
+            }
+            else
+            {
+                _btnPlugin.Text = I18n.T("افزودن به Antigravity", "Add to Antigravity");
+                _btnPlugin.FillColor = Theme.BgSurface;
+                _btnPlugin.HoverFillColor = Theme.BgCardHover;
+                _btnPlugin.BorderColor = Theme.BorderStrong;
+                _btnPlugin.TextColor = Theme.TextPrimary;
+            }
+            _btnPlugin.Invalidate();
+        }
+
+        private void HandleAntigravityPluginClick()
+        {
+            if (!PluginInstaller.IsInstalled())
+            {
+                InstallAntigravityPlugin();
+                return;
+            }
+
+            var menu = Theme.CreateDarkMenu();
+            menu.ShowImageMargin = false;
+
+            var updateItem = new ToolStripMenuItem(I18n.T("به‌روزرسانی شورتکات در Antigravity", "Update Shortcut in Antigravity"));
+            updateItem.Font = Theme.CreateFont(9f, FontStyle.Bold);
+            updateItem.Click += (s, e) => InstallAntigravityPlugin();
+            menu.Items.Add(updateItem);
+
+            var openDirItem = new ToolStripMenuItem(I18n.T("بازکردن پوشهٔ پلاگین", "Open Plugin Folder"));
+            openDirItem.Click += (s, e) =>
+            {
+                try
+                {
+                    string dir = PluginInstaller.GetPluginDir();
+                    if (Directory.Exists(dir)) Process.Start("explorer.exe", dir);
+                }
+                catch { }
+            };
+            menu.Items.Add(openDirItem);
+
+            menu.Items.Add(new ToolStripSeparator());
+
+            var removeItem = new ToolStripMenuItem(I18n.T("حذف شورتکات از Antigravity", "Remove from Antigravity"));
+            removeItem.ForeColor = Theme.AccentRed;
+            removeItem.Click += (s, e) => UninstallAntigravityPlugin();
+            menu.Items.Add(removeItem);
+
+            Point pt = _btnPlugin.PointToScreen(new Point(0, -menu.PreferredSize.Height - 4));
+            menu.Show(pt);
+        }
+
+        private void InstallAntigravityPlugin()
+        {
+            try
+            {
+                PluginInstaller.Install(Application.ExecutablePath);
+                UpdatePluginButtonAppearance();
+                ModernDialog.ShowInfo(
+                    this,
+                    I18n.T("افزودن به Antigravity", "Add to Antigravity"),
+                    I18n.T(
+                        "شورتکات رسمی در مسیر پلاگین‌های سراسری نصب شد:\n\u200E%USERPROFILE%\\.gemini\\config\\plugins\\account-switcher\u200E\n\nبرای فعال‌سازی، یک بار Antigravity را باز و بسته کنید (یا از بخش Plugins / Customizations فعالش کنید).",
+                        "Global shortcut plugin installed at:\n%USERPROFILE%\\.gemini\\config\\plugins\\account-switcher\n\nRestart Antigravity once (or enable it under Plugins / Customizations) to activate it."
+                    ),
+                    ModernDialogKind.Success
+                );
+            }
+            catch (Exception ex)
+            {
+                ModernDialog.ShowInfo(
+                    this,
+                    I18n.T("افزودن به Antigravity", "Add to Antigravity"),
+                    I18n.T("نصب شورتکات ناموفق بود:\n", "Failed to install shortcut plugin:\n") + ex.Message,
+                    ModernDialogKind.Error
+                );
+            }
+        }
+
+        private void UninstallAntigravityPlugin()
+        {
+            bool confirm = ModernDialog.ShowConfirm(
+                this,
+                I18n.T("حذف شورتکات", "Remove Shortcut"),
+                I18n.T(
+                    "آیا پلاگین شورتکات \u200Eaccount-switcher\u200E از Antigravity حذف شود؟\n\nپروفایل‌ها و اکانت‌های ذخیره‌شدهٔ شما دست‌نخورده باقی می‌مانند.",
+                    "Remove the \"account-switcher\" shortcut plugin from Antigravity?\n\nYour saved profiles and accounts will remain untouched."
+                ),
+                ModernDialogKind.Warning,
+                I18n.T("حذف شورتکات", "Remove"),
+                I18n.T("انصراف", "Cancel"),
+                true
+            );
+            if (!confirm) return;
+
+            try
+            {
+                PluginInstaller.Uninstall();
+                UpdatePluginButtonAppearance();
+                ModernDialog.ShowInfo(
+                    this,
+                    I18n.T("حذف شورتکات", "Remove Shortcut"),
+                    I18n.T("پلاگین شورتکات با موفقیت حذف شد.", "Shortcut plugin removed."),
+                    ModernDialogKind.Info
+                );
+            }
+            catch (Exception ex)
+            {
+                ModernDialog.ShowInfo(
+                    this,
+                    I18n.T("حذف شورتکات", "Remove Shortcut"),
+                    I18n.T("حذف ناموفق بود:\n", "Failed to remove plugin:\n") + ex.Message,
+                    ModernDialogKind.Error
+                );
+            }
+        }
+
+        private void OpenDataFolder()
+        {
+            try
+            {
+                _store.EnsureDirectories();
+                Process.Start("explorer.exe", _store.RootDir);
+            }
+            catch (Exception ex)
+            {
+                ModernDialog.ShowInfo(this, Text, I18n.T("بازکردن پوشه ناموفق بود:\n", "Failed to open folder:\n") + ex.Message,
+                    ModernDialogKind.Error);
+            }
+        }
+
+        private void BrowseAntigravityExe()
+        {
+            using (var ofd = new OpenFileDialog())
+            {
+                ofd.Title = I18n.T("انتخاب فایل اجرایی Antigravity.exe", "Select Antigravity.exe");
+                ofd.Filter = I18n.T("Antigravity.exe|Antigravity.exe|برنامه‌های اجرایی (*.exe)|*.exe",
+                                    "Antigravity.exe|Antigravity.exe|Executables (*.exe)|*.exe");
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+                _config.AntigravityExePath = ofd.FileName;
+                try
+                {
+                    _store.SaveAtomic(_config);
+                    RefreshProfilesUi(true);
+                }
+                catch (Exception ex)
+                {
+                    ModernDialog.ShowInfo(this, Text, I18n.T("ذخیرهٔ مسیر ناموفق بود:\n", "Failed to save path:\n") + ex.Message,
+                        ModernDialogKind.Error);
+                }
+            }
+        }
+
+        private void RestoreFromTray()
+        {
+            ShowInTaskbar = true;
+            Show();
+            WindowState = FormWindowState.Normal;
+            Activate();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!_allowExit && _config.CloseToTray && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                Hide();
+                ShowInTaskbar = false;
+                _trayIcon.ShowBalloonTip(2000, "Antigravity Switcher",
+                    I18n.T("برنامه در System Tray فعال است.", "Running in the System Tray."), ToolTipIcon.Info);
+                return;
+            }
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
+            _statusTimer.Stop();
+            _trayIcon.Visible = false;
+            base.OnFormClosing(e);
+        }
+    }
+}

@@ -1,0 +1,249 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+
+namespace AntigravitySwitcher
+{
+    internal sealed class RunningStatus
+    {
+        public int AntigravityCount { get; set; }
+        public int LanguageServerCount { get; set; }
+        public List<int> AntigravityPids { get; set; }
+        public List<int> LanguageServerPids { get; set; }
+
+        public bool IsRunning
+        {
+            get { return AntigravityCount > 0 || LanguageServerCount > 0; }
+        }
+
+        public RunningStatus()
+        {
+            AntigravityPids = new List<int>();
+            LanguageServerPids = new List<int>();
+        }
+    }
+
+    internal sealed class FileLockHandle : IDisposable
+    {
+        private FileStream _stream;
+
+        public FileLockHandle(FileStream stream)
+        {
+            _stream = stream;
+        }
+
+        public void Dispose()
+        {
+            if (_stream != null)
+            {
+                try { _stream.Dispose(); } catch { }
+                _stream = null;
+            }
+        }
+    }
+
+    internal static class ProcessGuard
+    {
+        public static FileLockHandle AcquireLock(string lockPath, int timeoutMs)
+        {
+            string dir = Path.GetDirectoryName(lockPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            Stopwatch sw = Stopwatch.StartNew();
+            while (true)
+            {
+                try
+                {
+                    var fs = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                    try
+                    {
+                        byte[] info = System.Text.Encoding.UTF8.GetBytes("pid=" + Process.GetCurrentProcess().Id + "\n");
+                        fs.SetLength(0);
+                        fs.Write(info, 0, info.Length);
+                        fs.Flush();
+                    }
+                    catch
+                    {
+                    }
+                    return new FileLockHandle(fs);
+                }
+                catch (IOException)
+                {
+                    if (sw.ElapsedMilliseconds >= timeoutMs)
+                    {
+                        return null;
+                    }
+                    Thread.Sleep(150);
+                }
+            }
+        }
+
+        public static RunningStatus CheckRunning(string knownAntigravityExePath)
+        {
+            var status = new RunningStatus();
+            string expectedInstallDir = "";
+            if (!string.IsNullOrWhiteSpace(knownAntigravityExePath))
+            {
+                try
+                {
+                    expectedInstallDir = Path.GetDirectoryName(Path.GetFullPath(knownAntigravityExePath)) ?? "";
+                }
+                catch
+                {
+                    expectedInstallDir = "";
+                }
+            }
+
+            Process[] all;
+            try
+            {
+                all = Process.GetProcesses();
+            }
+            catch
+            {
+                return status;
+            }
+
+            foreach (Process p in all)
+            {
+                try
+                {
+                    string name = p.ProcessName ?? "";
+                    if (string.Equals(name, "Antigravity", StringComparison.OrdinalIgnoreCase))
+                    {
+                        status.AntigravityPids.Add(p.Id);
+                        status.AntigravityCount++;
+                    }
+                    else if (string.Equals(name, "language_server", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string path = TryGetProcessPath(p);
+                        bool belongsToAntigravity = false;
+                        if (!string.IsNullOrEmpty(path))
+                        {
+                            if (!string.IsNullOrEmpty(expectedInstallDir) &&
+                                path.IndexOf(expectedInstallDir, StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                belongsToAntigravity = true;
+                            }
+                            else if (path.IndexOf("\\antigravity\\", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                belongsToAntigravity = true;
+                            }
+                        }
+                        if (belongsToAntigravity)
+                        {
+                            status.LanguageServerPids.Add(p.Id);
+                            status.LanguageServerCount++;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    try { p.Dispose(); } catch { }
+                }
+            }
+
+            return status;
+        }
+
+        public static bool CloseAntigravityGracefully(string knownAntigravityExePath, int waitMs, bool allowForceKill, out string errorMessage)
+        {
+            errorMessage = null;
+            RunningStatus initial = CheckRunning(knownAntigravityExePath);
+            if (!initial.IsRunning) return true;
+
+            // Step 1: Request graceful close on main windows
+            foreach (int pid in initial.AntigravityPids)
+            {
+                try
+                {
+                    using (Process p = Process.GetProcessById(pid))
+                    {
+                        if (p.MainWindowHandle != IntPtr.Zero)
+                        {
+                            p.CloseMainWindow();
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            Stopwatch sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < waitMs)
+            {
+                if (!CheckRunning(knownAntigravityExePath).IsRunning)
+                {
+                    return true;
+                }
+                Thread.Sleep(250);
+            }
+
+            if (!allowForceKill)
+            {
+                errorMessage = "برنامهٔ Antigravity هنوز در حال اجرا است. لطفاً آن را به‌صورت کامل ببندید و دوباره تلاش کنید.";
+                return false;
+            }
+
+            // Step 2: Force stop remaining Antigravity & its language_server processes
+            RunningStatus remaining = CheckRunning(knownAntigravityExePath);
+            foreach (int pid in remaining.AntigravityPids)
+            {
+                TryKill(pid);
+            }
+            foreach (int pid in remaining.LanguageServerPids)
+            {
+                TryKill(pid);
+            }
+
+            sw.Restart();
+            while (sw.ElapsedMilliseconds < 4000)
+            {
+                if (!CheckRunning(knownAntigravityExePath).IsRunning)
+                {
+                    return true;
+                }
+                Thread.Sleep(200);
+            }
+
+            errorMessage = "بعضی از پردازه‌های Antigravity بسته نشدند. لطفاً از Task Manager بررسی کنید.";
+            return false;
+        }
+
+        private static void TryKill(int pid)
+        {
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    p.Kill();
+                    p.WaitForExit(2000);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static string TryGetProcessPath(Process p)
+        {
+            try
+            {
+                return p.MainModule != null ? p.MainModule.FileName : "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+    }
+}

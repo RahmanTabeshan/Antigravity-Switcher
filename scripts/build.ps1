@@ -1,0 +1,113 @@
+﻿param(
+    [string]$Version = ""
+)
+
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+$srcDir = Join-Path $root 'src'
+$outExe = Join-Path $root 'Antigravity Switcher.exe'
+$versionFile = Join-Path $root 'VERSION'
+$assemblyInfoPath = Join-Path $srcDir 'AssemblyInfo.cs'
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    if (Test-Path -LiteralPath $versionFile) {
+        $Version = (Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8).Trim()
+    } else {
+        $Version = '1.0.0'
+    }
+}
+
+if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "فرمت نسخه نامعتبر است: '$Version' (باید مانند 1.2.0 باشد)."
+}
+
+Set-Content -LiteralPath $versionFile -Value $Version -NoNewline -Encoding UTF8
+
+$assemblyVersion = "$Version.0"
+$assemblyInfoContent = @"
+using System.Reflection;
+
+[assembly: AssemblyTitle("Antigravity Switcher")]
+[assembly: AssemblyDescription("Native Windows Account Switcher for Antigravity")]
+[assembly: AssemblyProduct("Antigravity Switcher")]
+[assembly: AssemblyVersion("$assemblyVersion")]
+[assembly: AssemblyFileVersion("$assemblyVersion")]
+[assembly: AssemblyInformationalVersion("$Version")]
+"@
+Set-Content -LiteralPath $assemblyInfoPath -Value $assemblyInfoContent -Encoding UTF8
+
+$cscCandidates = @(
+    "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+    "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+)
+$csc = $cscCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $csc) {
+    throw "csc.exe (.NET Framework 4.0.30319) پیدا نشد."
+}
+
+$sources = Get-ChildItem -LiteralPath $srcDir -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName }
+if (-not $sources -or $sources.Count -eq 0) {
+    throw "هیچ فایل .cs در پوشه src پیدا نشد."
+}
+
+Write-Host "Compiler: $csc"
+Write-Host "Building: $outExe"
+
+$fontDir = Join-Path $root 'fonts\Vazirmatn'
+$fontResources = @()
+foreach ($fontFile in @('Vazirmatn-Regular.ttf', 'Vazirmatn-Medium.ttf', 'Vazirmatn-SemiBold.ttf', 'Vazirmatn-Bold.ttf')) {
+    $fp = Join-Path $fontDir $fontFile
+    if (Test-Path -LiteralPath $fp) {
+        $fontResources += "/resource:$fp,$fontFile"
+    }
+}
+
+$assetsDir = Join-Path $root 'assets'
+$icoPath = Join-Path $assetsDir 'app.ico'
+$iconPreview = Join-Path $assetsDir 'app-icon-preview.png'
+$extraArgs = @()
+if (Test-Path -LiteralPath $icoPath) {
+    $extraArgs += "/win32icon:$icoPath"
+}
+if (Test-Path -LiteralPath $iconPreview) {
+    $extraArgs += "/resource:$iconPreview,app-icon-preview.png"
+}
+
+$pluginDir = Join-Path $root 'plugin'
+$pluginResources = @()
+$pluginMap = @(
+    @('plugin.json', 'plugin.plugin.json'),
+    @('assets\logo.svg', 'plugin.logo.svg'),
+    @('mcp_server.js', 'plugin.mcp_server.js'),
+    @('skills\account-switcher\SKILL.md', 'plugin.SKILL.md')
+)
+foreach ($pair in $pluginMap) {
+    $pp = Join-Path $pluginDir $pair[0]
+    if (Test-Path -LiteralPath $pp) {
+        $pluginResources += "/resource:$pp,$($pair[1])"
+    }
+}
+
+$args = @(
+    '/nologo',
+    '/target:winexe',
+    '/optimize+',
+    '/platform:anycpu',
+    '/utf8output',
+    "/out:$outExe",
+    '/reference:System.dll',
+    '/reference:System.Core.dll',
+    '/reference:System.Drawing.dll',
+    '/reference:System.Windows.Forms.dll',
+    '/reference:System.Web.Extensions.dll',
+    '/reference:System.Security.dll'
+) + $extraArgs + $fontResources + $pluginResources + $sources
+
+& $csc @args
+if ($LASTEXITCODE -ne 0) {
+    throw "کامپایل با خطا متوقف شد (کد خروج: $LASTEXITCODE)."
+}
+
+$info = Get-Item -LiteralPath $outExe
+Write-Host "SUCCESS: $($info.FullName) ($($info.Length) bytes)"

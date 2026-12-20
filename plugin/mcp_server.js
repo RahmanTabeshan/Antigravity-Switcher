@@ -1,0 +1,705 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { spawn } = require('child_process');
+const readline = require('readline');
+
+const APP_URI = 'ui://account-switcher/launcher.html';
+const SERVER_INFO = { name: 'account-switcher', version: '1.1.0' };
+const PROTOCOL_VERSION = '2025-03-26';
+
+function readLauncherConfig() {
+  const cfgPath = path.join(__dirname, 'launcher-config.json');
+  try {
+    return JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function getSwitcherExe() {
+  const cfg = readLauncherConfig();
+  if (cfg.switcherExePath && fs.existsSync(cfg.switcherExePath)) {
+    return cfg.switcherExePath;
+  }
+  return '';
+}
+
+function getProfilesJsonPath() {
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  return path.join(localAppData, 'AntigravitySwitcher', 'profiles.json');
+}
+
+function readAccountsSummary() {
+  const p = getProfilesJsonPath();
+  const exe = getSwitcherExe();
+  const base = {
+    switcherAvailable: Boolean(exe),
+    switcherExePath: exe,
+    activeProfileId: '',
+    language: 'en',
+    themeMode: 'dark',
+    accounts: [],
+  };
+  if (!fs.existsSync(p)) return base;
+
+  try {
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    base.activeProfileId = raw.ActiveProfileId || '';
+    base.language = raw.Language === 'fa' ? 'fa' : 'en';
+    base.themeMode = raw.ThemeMode || 'dark';
+    const profiles = Array.isArray(raw.Profiles) ? raw.Profiles : [];
+
+    // Return ONLY non-secret display fields & quota summary
+    base.accounts = profiles.map((item) => {
+      const displayName = (item.AccountEmail && String(item.AccountEmail).trim())
+        ? String(item.AccountEmail).trim()
+        : (item.Name || item.Id);
+      const q = item.Quota || null;
+      let weeklyPct = null;
+      let fiveHourPct = null;
+      let modelCount = 0;
+      let updatedAt = '';
+
+      if (q && Array.isArray(q.Groups)) {
+        updatedAt = q.UpdatedAt || '';
+        for (const g of q.Groups) {
+          if (!g || !Array.isArray(g.Buckets)) continue;
+          for (const b of g.Buckets) {
+            if (!b || typeof b.RemainingFraction !== 'number' || b.RemainingFraction < 0) continue;
+            const pct = Math.round(Math.max(0, Math.min(1, b.RemainingFraction)) * 100);
+            if (String(b.Window).toLowerCase() === 'weekly') weeklyPct = pct;
+            if (String(b.Window).toLowerCase() === '5h') fiveHourPct = pct;
+          }
+        }
+        if (Array.isArray(q.AvailableModels)) {
+          modelCount = q.AvailableModels.length;
+        }
+      }
+
+      return {
+        id: item.Id || '',
+        displayName,
+        isActive: String(item.Id || '').toLowerCase() === String(base.activeProfileId).toLowerCase(),
+        weeklyPct,
+        fiveHourPct,
+        modelCount,
+        updatedAt,
+      };
+    });
+  } catch {
+    // Keep safe defaults
+  }
+
+  return base;
+}
+
+function logSwitchEvent(msg) {
+  try {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    const dir = path.join(localAppData, 'AntigravitySwitcher');
+    fs.mkdirSync(dir, { recursive: true });
+    const line = `${new Date().toISOString()} [mcp] ${msg}\n`;
+    fs.appendFileSync(path.join(dir, 'switch.log'), line, 'utf8');
+  } catch {}
+}
+
+function spawnOutsideJob(args) {
+  const exe = getSwitcherExe();
+  if (!exe) {
+    throw new Error('Antigravity Switcher.exe path is not configured. Re-add the shortcut from the desktop app.');
+  }
+  const cwd = path.dirname(exe);
+  const quotedArgs = args.map((a) => `"${String(a).replace(/"/g, '')}"`).join(' ');
+  const cmdLine = `"${exe}"${quotedArgs ? ' ' + quotedArgs : ''}`;
+
+  // Primary: launch via WMI Win32_Process.Create using -EncodedCommand (zero quote-escaping issues)
+  // so the process runs completely OUTSIDE Antigravity/language_server's Windows Job Object.
+  if (process.platform === 'win32') {
+    return new Promise((resolve) => {
+      const psEsc = (s) => String(s).replace(/'/g, "''");
+      const psScript = `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${psEsc(cmdLine)}'; CurrentDirectory = '${psEsc(cwd)}' }; if ($r.ReturnValue -ne 0) { exit $r.ReturnValue }`;
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+      logSwitchEvent(`spawnOutsideJob START args=[${args.join(',')}]`);
+
+      const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      const fallback = (reason) => {
+        logSwitchEvent(`WMI fallback (${reason})`);
+        try {
+          const child = spawn(exe, args, { cwd, detached: true, stdio: 'ignore', windowsHide: false });
+          child.unref();
+        } catch {}
+        resolve();
+      };
+      ps.on('error', (err) => fallback(String(err && err.message || err)));
+      ps.on('exit', (code) => {
+        if (code === 0) {
+          logSwitchEvent(`WMI OK args=[${args.join(',')}]`);
+          resolve();
+        } else {
+          fallback(`exit=${code}`);
+        }
+      });
+    });
+  }
+
+  const child = spawn(exe, args, { cwd, detached: true, stdio: 'ignore', windowsHide: false });
+  child.unref();
+  return Promise.resolve();
+}
+
+function runSyncAll() {
+  return new Promise((resolve) => {
+    const exe = getSwitcherExe();
+    if (!exe) {
+      resolve({ ok: false, error: 'Antigravity Switcher.exe not found' });
+      return;
+    }
+    const child = spawn(exe, ['--sync-all'], {
+      cwd: path.dirname(exe),
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      resolve({ ok: false, error: 'Sync timed out' });
+    }, 60000);
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      resolve({ ok: code === 0, summary: readAccountsSummary() });
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ ok: false, error: String(err && err.message || err) });
+    });
+  });
+}
+
+function updateLanguageSetting(lang) {
+  const normalized = String(lang || '').toLowerCase() === 'fa' ? 'fa' : 'en';
+  const p = getProfilesJsonPath();
+  if (!fs.existsSync(p)) return readAccountsSummary();
+  try {
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    raw.Language = normalized;
+    const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), 'utf8');
+    fs.renameSync(tmp, p);
+  } catch {
+    // Keep safe defaults
+  }
+  return readAccountsSummary();
+}
+
+function buildLauncherHtml() {
+  return `<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Account Switcher</title>
+<style>
+  :root {
+    --bg: var(--color-background-primary, #0b0f19);
+    --card: var(--color-background-secondary, #141b2b);
+    --border: var(--color-border-primary, #27334a);
+    --text: var(--color-text-primary, #f8fafc);
+    --muted: var(--color-text-secondary, #9cadc4);
+    --blue: #2563eb;
+    --green: #047857;
+    --green-soft: #10b981;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans, "Vazirmatn", "Segoe UI", sans-serif);
+    padding: 14px;
+    font-size: 13px;
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .title { font-weight: 700; font-size: 14px; direction: ltr; }
+  .actions { display: flex; gap: 6px; }
+  button {
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    padding: 6px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  button.desktop { background: var(--green); border-color: var(--green); color: #fff; }
+  button.lang { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; }
+  button.lang svg { width: 16px; height: 11px; border-radius: 2px; display: block; border: 1px solid rgba(255,255,255,0.22); }
+  button:disabled { opacity: 0.55; cursor: default; }
+  .list { display: flex; flex-direction: column; gap: 8px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .card.active { border-color: #3b82f6; }
+  .info { min-width: 0; flex: 1; }
+  .email {
+    direction: ltr;
+    text-align: right;
+    font-weight: 700;
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .meta { color: var(--muted); font-size: 11px; margin-top: 3px; }
+  .badge {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 99px;
+    background: rgba(16,185,129,0.16);
+    color: var(--green-soft);
+    margin-inline-start: 6px;
+  }
+  .status { margin-top: 10px; font-size: 11px; color: var(--muted); text-align: center; min-height: 16px; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div class="title">Account Switcher</div>
+    <div class="actions">
+      <button id="btnLang" class="lang" title="Toggle Language / تغییر زبان"></button>
+      <button id="btnSync">↻ Sync All</button>
+      <button id="btnDesktop" class="desktop">Desktop App</button>
+    </div>
+  </div>
+  <div id="list" class="list"></div>
+  <div id="status" class="status"></div>
+<script>
+  let rpcId = 1;
+  const pending = new Map();
+  let lang = 'en';
+
+  function sendRpc(method, params) {
+    const id = rpcId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      window.parent.postMessage({ jsonrpc: '2.0', id, method, params: params || {} }, '*');
+    });
+  }
+
+  function callTool(name, args) {
+    return sendRpc('tools/call', { name, arguments: args || {} });
+  }
+
+  window.addEventListener('message', (ev) => {
+    const msg = ev.data;
+    if (!msg || msg.jsonrpc !== '2.0') return;
+    if (msg.id && pending.has(msg.id)) {
+      const p = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) p.reject(msg.error);
+      else p.resolve(msg.result);
+      return;
+    }
+    if (msg.method === 'ui/notifications/tool-result' && msg.params && msg.params.structuredContent) {
+      render(msg.params.structuredContent);
+    }
+    if (msg.method === 'ui/notifications/host-context-changed' && msg.params && msg.params.theme) {
+      document.documentElement.dataset.theme = msg.params.theme;
+    }
+  });
+
+  const FLAG_IR = '<svg viewBox="0 0 18 12"><rect width="18" height="4" fill="#239f40"/><rect y="4" width="18" height="4" fill="#ffffff"/><rect y="8" width="18" height="4" fill="#da0000"/><circle cx="9" cy="6" r="1.4" fill="#da0000"/></svg>';
+  const FLAG_GB = '<svg viewBox="0 0 18 12"><rect width="18" height="12" fill="#012169"/><path d="M0 0l18 12M18 0L0 12" stroke="#fff" stroke-width="2.4"/><path d="M0 0l18 12M18 0L0 12" stroke="#c8102e" stroke-width="1.2"/><path d="M9 0v12M0 6h18" stroke="#fff" stroke-width="3.6"/><path d="M9 0v12M0 6h18" stroke="#c8102e" stroke-width="2"/></svg>';
+
+  function render(data) {
+    if (!data) return;
+    lang = data.language === 'fa' ? 'fa' : 'en';
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'en' ? 'ltr' : 'rtl';
+    document.getElementById('btnLang').innerHTML = (lang === 'en' ? FLAG_GB + '<span>EN</span>' : FLAG_IR + '<span>فارسی</span>');
+    document.getElementById('btnDesktop').textContent = lang === 'en' ? 'Desktop App' : 'اپ دسکتاپ';
+    document.getElementById('btnSync').textContent = lang === 'en' ? '↻ Sync All' : '↻ همگام‌سازی';
+
+    const list = document.getElementById('list');
+    list.innerHTML = '';
+    const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+    for (const acc of accounts) {
+      const card = document.createElement('div');
+      card.className = 'card' + (acc.isActive ? ' active' : '');
+      const info = document.createElement('div');
+      info.className = 'info';
+
+      const emailRow = document.createElement('div');
+      emailRow.className = 'email';
+      emailRow.textContent = acc.displayName;
+      if (lang === 'en') emailRow.style.textAlign = 'left';
+      info.appendChild(emailRow);
+
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const parts = [];
+      if (acc.fiveHourPct !== null) parts.push((lang === 'en' ? '5h: ' : '۵ ساعته: ') + acc.fiveHourPct + '%');
+      if (acc.weeklyPct !== null) parts.push((lang === 'en' ? 'Weekly: ' : 'هفتگی: ') + acc.weeklyPct + '%');
+      if (acc.modelCount > 0) parts.push(acc.modelCount + (lang === 'en' ? ' models' : ' مدل'));
+      meta.textContent = parts.length ? parts.join(' • ') : (lang === 'en' ? 'Not synced yet' : 'همگام‌سازی نشده');
+      info.appendChild(meta);
+      card.appendChild(info);
+
+      if (acc.isActive) {
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = lang === 'en' ? 'Active' : 'فعال';
+        card.appendChild(badge);
+      } else {
+        const btn = document.createElement('button');
+        btn.className = 'primary';
+        btn.textContent = lang === 'en' ? 'Switch' : 'سوییچ';
+        btn.onclick = async () => {
+          setStatus(lang === 'en' ? 'Opening switch confirmation...' : 'در حال بازکردن پنجرهٔ تأیید سوییچ...');
+          try {
+            await callTool('app_switch_account', { id: acc.id });
+            setStatus(lang === 'en' ? 'Confirmation opened — click Close & Switch.' : 'پنجرهٔ تأیید باز شد — روی «بستن و سوییچ» بزنید.');
+          } catch (e) {
+            setStatus(String(e && e.message || e));
+          }
+        };
+        card.appendChild(btn);
+      }
+      list.appendChild(card);
+    }
+  }
+
+  function setStatus(t) { document.getElementById('status').textContent = t; }
+
+  document.getElementById('btnLang').onclick = async () => {
+    const next = lang === 'en' ? 'fa' : 'en';
+    try {
+      const res = await callTool('app_set_language', { language: next });
+      if (res && res.structuredContent) render(res.structuredContent);
+    } catch (e) {
+      setStatus(String(e && e.message || e));
+    }
+  };
+
+  document.getElementById('btnDesktop').onclick = async () => {
+    setStatus(lang === 'en' ? 'Opening desktop app...' : 'در حال بازکردن برنامهٔ دسکتاپ...');
+    try { await callTool('app_open_desktop', {}); setTimeout(() => setStatus(''), 1800); }
+    catch (e) { setStatus(String(e && e.message || e)); }
+  };
+
+  document.getElementById('btnSync').onclick = async () => {
+    const b = document.getElementById('btnSync');
+    b.disabled = true;
+    setStatus(lang === 'en' ? 'Syncing all accounts...' : 'در حال همگام‌سازی همهٔ اکانت‌ها...');
+    try {
+      const res = await callTool('app_sync_all', {});
+      if (res && res.structuredContent) render(res.structuredContent);
+      setStatus(lang === 'en' ? 'Updated.' : 'به‌روزرسانی شد.');
+      setTimeout(() => setStatus(''), 2000);
+    } catch (e) {
+      setStatus(String(e && e.message || e));
+    } finally {
+      b.disabled = false;
+    }
+  };
+
+  (async () => {
+    try {
+      await sendRpc('ui/initialize', {
+        appInfo: { name: 'account-switcher', version: '1.0.0' },
+        appCapabilities: {},
+        protocolVersion: '2026-01-26'
+      });
+      window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, '*');
+      const res = await callTool('app_list_accounts', {});
+      if (res && res.structuredContent) render(res.structuredContent);
+    } catch (e) {
+      setStatus(String(e && e.message || e));
+    }
+  })();
+</script>
+</body>
+</html>`;
+}
+
+const TOOLS = [
+  {
+    name: 'open_account_switcher',
+    title: 'Account Switcher',
+    description: 'Open the Account Switcher shortcut panel showing saved accounts, quota summary, Switch actions, and a button to launch the desktop app.',
+    inputSchema: { type: 'object', properties: {} },
+    _meta: {
+      ui: { resourceUri: APP_URI },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: 'Account Switcher' },
+          { type: 'global', title: 'Account Switcher' },
+        ],
+      },
+    },
+  },
+  {
+    name: 'open_switcher',
+    title: 'Open Antigravity Switcher Desktop App',
+    description: 'Launch the standalone Antigravity Switcher.exe Windows desktop app.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'list_accounts',
+    title: 'List Saved Accounts',
+    description: 'List saved Antigravity account emails, active status, and cached quota percentages (no secrets).',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'switch_account',
+    title: 'Switch Antigravity Account',
+    description: 'Trigger Antigravity Switcher.exe --switch <id> detached so the standalone desktop app handles confirmation, closing, DPAPI swap, and relaunch.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'Profile id to switch to' } },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'app_list_accounts',
+    description: 'App-only: list saved accounts.',
+    inputSchema: { type: 'object', properties: {} },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_open_desktop',
+    description: 'App-only: launch Antigravity Switcher.exe.',
+    inputSchema: { type: 'object', properties: {} },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_switch_account',
+    description: 'App-only: switch account detached.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string' } },
+      required: ['id'],
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_sync_all',
+    description: 'App-only: run --sync-all and return updated account summaries.',
+    inputSchema: { type: 'object', properties: {} },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_set_language',
+    description: 'App-only: switch display language between fa and en in profiles.json.',
+    inputSchema: {
+      type: 'object',
+      properties: { language: { type: 'string', enum: ['fa', 'en'] } },
+      required: ['language'],
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+];
+
+function formatTextSummary(summary) {
+  if (!summary.accounts.length) return 'No saved accounts found.';
+  return summary.accounts.map((a) => {
+    const q = [];
+    if (a.fiveHourPct !== null) q.push('5h ' + a.fiveHourPct + '%');
+    if (a.weeklyPct !== null) q.push('Weekly ' + a.weeklyPct + '%');
+    return `${a.isActive ? '*' : ' '} ${a.id} (${a.displayName})${q.length ? ' — ' + q.join(', ') : ''}`;
+  }).join('\n');
+}
+
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + '\n');
+}
+
+async function handleRequest(req) {
+  const { id, method, params } = req;
+  if (id === undefined || id === null) return; // Notification
+
+  try {
+    if (method === 'initialize') {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: { tools: {}, resources: {} },
+          serverInfo: SERVER_INFO,
+        },
+      });
+      return;
+    }
+
+    if (method === 'ping') {
+      send({ jsonrpc: '2.0', id, result: {} });
+      return;
+    }
+
+    if (method === 'tools/list') {
+      send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+      return;
+    }
+
+    if (method === 'resources/list') {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          resources: [
+            {
+              uri: APP_URI,
+              name: 'Account Switcher',
+              mimeType: 'text/html;profile=mcp-app',
+              _meta: { ui: { prefersBorder: false } },
+            },
+          ],
+        },
+      });
+      return;
+    }
+
+    if (method === 'resources/read') {
+      const uri = params && params.uri;
+      if (uri === APP_URI) {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            contents: [
+              {
+                uri: APP_URI,
+                mimeType: 'text/html;profile=mcp-app',
+                text: buildLauncherHtml(),
+                _meta: { ui: { prefersBorder: false } },
+              },
+            ],
+          },
+        });
+        return;
+      }
+      send({ jsonrpc: '2.0', id, error: { code: -32002, message: 'Resource not found' } });
+      return;
+    }
+
+    if (method === 'tools/call') {
+      const name = params && params.name;
+      const args = (params && params.arguments) || {};
+
+      if (name === 'open_account_switcher' || name === 'list_accounts' || name === 'app_list_accounts') {
+        const summary = readAccountsSummary();
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: formatTextSummary(summary) }],
+            structuredContent: summary,
+          },
+        });
+        return;
+      }
+
+      if (name === 'open_switcher' || name === 'app_open_desktop') {
+        await spawnOutsideJob([]);
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: 'Launched Antigravity Switcher desktop app.' }],
+          },
+        });
+        return;
+      }
+
+      if (name === 'switch_account' || name === 'app_switch_account') {
+        const targetId = String(args.id || '').trim();
+        if (!targetId) throw new Error('Missing account id.');
+        await spawnOutsideJob(['--switch', targetId]);
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: 'Started safe switch to profile: ' + targetId }],
+          },
+        });
+        return;
+      }
+
+      if (name === 'app_sync_all') {
+        const r = await runSyncAll();
+        const summary = r.summary || readAccountsSummary();
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: r.ok ? formatTextSummary(summary) : (r.error || 'Sync failed') }],
+            structuredContent: summary,
+          },
+        });
+        return;
+      }
+
+      if (name === 'app_set_language') {
+        const summary = updateLanguageSetting(args.language);
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: 'Language set to ' + summary.language }],
+            structuredContent: summary,
+          },
+        });
+        return;
+      }
+
+      send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Unknown tool: ' + name } });
+      return;
+    }
+
+    send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: ' + method } });
+  } catch (err) {
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        isError: true,
+        content: [{ type: 'text', text: String(err && err.message || err) }],
+      },
+    });
+  }
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try {
+    msg = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+  handleRequest(msg);
+});
