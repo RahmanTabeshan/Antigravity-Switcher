@@ -29,25 +29,6 @@
 
 **Antigravity Switcher** یک اپلیکیشن دسکتاپ بومی و سبک ویندوز (ساخته‌شده با C# WinForms و کامپایل‌شده با `csc.exe` داخلی ویندوز) است که بدون دستکاری `app.asar` یا `language_server.exe` امکان مدیریت و سوییچ سریع بین چند اکانت شخصی **Google Antigravity** را فراهم می‌کند.
 
-### تصاویر برنامه
-
-#### داشبورد اصلی — فارسی (حالت تاریک و روشن)
-<p align="center">
-  <img src="docs/screenshots/main-fa-dark.png" alt="رابط فارسی حالت تاریک" width="49%" />
-  <img src="docs/screenshots/main-fa-light.png" alt="رابط فارسی حالت روشن" width="49%" />
-</p>
-
-#### داشبورد اصلی — English (زبان پیش‌فرض)
-<p align="center">
-  <img src="docs/screenshots/main-en-dark.png" alt="English Dark Mode" width="76%" />
-</p>
-
-#### مودال‌های هماهنگ با تم برنامه
-<p align="center">
-  <img src="docs/screenshots/modal-switch-fa.png" alt="مودال تأیید سوییچ امن" width="48%" />
-  <img src="docs/screenshots/modal-quota-en.png" alt="جزئیات سهمیه و مدل‌های در دسترس" width="48%" />
-</p>
-
 ---
 
 ## ویژگی‌های کلیدی
@@ -89,6 +70,10 @@
 2. پروفایل جدید با شناسه و رنگ خودکار ساخته می‌شود؛ در مودال ظاهرشده **Switch & Sign In / سوییچ و ورود** را بزنید.
 3. در Antigravity با اکانت جدید گوگل وارد شوید. آدرس جیمیل به‌صورت خودکار به‌عنوان نام نمایشی در برنامه ظاهر می‌شود.
 
+<p align="center">
+  <img src="docs/screenshots/main-en-dark.png" alt="داشبورد اصلی Antigravity Switcher — زبان پیش‌فرض انگلیسی" width="74%" />
+</p>
+
 ### ۲. جابه‌جایی بین اکانت‌ها
 - روی دکمهٔ **Switch / سوییچ و اجرا** در کارت اکانت مقصد بزنید (یا روی کارت دابل‌کلیک کنید).
 - مودال تأیید **Safe Restart Required** ظاهر می‌شود؛ با تأیید آن:
@@ -96,16 +81,33 @@
   2. نشست اکانت فعلی با رمزنگاری **DPAPI** به‌صورت اتمی در `credentials.dpapi` ذخیره می‌شود.
   3. نشست اکانت مقصد بازیابی و Antigravity با `--user-data-dir` اختصاصی آن اجرا می‌شود.
 
+<p align="center">
+  <img src="docs/screenshots/modal-switch-fa.png" alt="مودال تأیید سوییچ امن" width="52%" />
+</p>
+
 ### ۳. بررسی سهمیه و مدل‌های در دسترس
 - برای دریافت خودکار سهمیه و مدل‌ها، ابزار رسمی **`agy` CLI** (`%LOCALAPPDATA%\agy\bin\agy.exe`) استفاده می‌شود:
   - روی دکمهٔ **`↻`** داخل هر کارت بزنید تا فقط سهمیهٔ همان اکانت به‌روزرسانی شود.
   - یا دکمهٔ **Sync All / همگام‌سازی همه** در پایین پنجره را بزنید.
   - با کلیک روی نشانگر تعداد مدل‌ها (مثلاً **`2 models`** / **`2 مدل`**)، پنجرهٔ جزئیات سهمیه و لیست مدل‌ها باز می‌شود.
 
+<p align="center">
+  <img src="docs/screenshots/modal-quota-en.png" alt="جزئیات سهمیه و مدل‌های در دسترس" width="52%" />
+</p>
+
 ### ۴. شورتکات داخل خود Antigravity (اختیاری)
 - روی دکمهٔ **Add to Antigravity / افزودن به Antigravity** در داک پایین پنجره بزنید و یک بار Antigravity را باز و بسته کنید.
 - از آن پس **`Account Switcher`** در نوار کناری Antigravity ظاهر می‌شود و به‌صورت زنده از همان `profiles.json` می‌خواند (با اضافه کردن اکانت جدید در اپ دسکتاپ، بدون نیاز به نصب مجدد داخل پلاگین هم دیده می‌شود).
 - امکان تغییر زبان بین **English** و **فارسی** داخل پنل پلاگین نیز وجود دارد.
+
+### ۵. تغییر زبان، تم و حالت مخفی‌سازی
+- از گوشهٔ هدر می‌توانید زبان را بین **English** (پیش‌فرض) و **فارسی (RTL)** تغییر دهید و تم را روی **Dark / Light / System** بگذارید.
+- با فعال‌سازی حالت مخفی‌سازی، آدرس ایمیل‌ها در کارت‌ها و مودال‌ها برای اسکرین‌شات یا اشتراک صفحه ماسک می‌شوند.
+
+<p align="center">
+  <img src="docs/screenshots/main-fa-dark.png" alt="رابط فارسی — حالت تاریک" width="49%" />
+  <img src="docs/screenshots/main-fa-light.png" alt="رابط فارسی — حالت روشن" width="49%" />
+</p>
 
 ---
 

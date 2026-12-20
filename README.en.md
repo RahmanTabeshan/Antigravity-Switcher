@@ -29,25 +29,6 @@
 
 **Antigravity Switcher** is a lightweight, standalone Windows desktop utility (C# WinForms compiled with Windows' built-in `.NET Framework 4.0.30319 csc.exe`) that lets you manage and switch between multiple personal **Google Antigravity** accounts — with **zero modifications** to `app.asar` or `language_server.exe`.
 
-### Screenshots
-
-#### Main Dashboard — English (Default)
-<p align="center">
-  <img src="docs/screenshots/main-en-dark.png" alt="Main Dashboard - English Dark Mode" width="76%" />
-</p>
-
-#### Main Dashboard — فارسی (RTL Dark & Light Modes)
-<p align="center">
-  <img src="docs/screenshots/main-fa-dark.png" alt="Main Dashboard - Persian Dark Mode" width="49%" />
-  <img src="docs/screenshots/main-fa-light.png" alt="Main Dashboard - Persian Light Mode" width="49%" />
-</p>
-
-#### Themed Dialogs
-<p align="center">
-  <img src="docs/screenshots/modal-switch-fa.png" alt="Safe Restart Confirmation Modal" width="48%" />
-  <img src="docs/screenshots/modal-quota-en.png" alt="Quota and Available Models Details" width="48%" />
-</p>
-
 ---
 
 ## Key Features
@@ -89,6 +70,10 @@ Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravit
 2. Click **Switch & Sign In** in the confirmation dialog.
 3. Sign in with your second Google account inside Antigravity. Your Gmail address appears automatically in the switcher.
 
+<p align="center">
+  <img src="docs/screenshots/main-en-dark.png" alt="Antigravity Switcher Main Dashboard — English Dark Mode" width="74%" />
+</p>
+
 ### 2. Switch Between Accounts
 - Click **Switch** on the target account card (or double-click the card).
 - Confirm **Safe Restart Required**. The app will:
@@ -96,15 +81,32 @@ Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravit
   2. Save the outgoing account's live credentials encrypted with **DPAPI** (`credentials.dpapi`).
   3. Restore the target account's vault and relaunch Antigravity with its isolated `--user-data-dir`.
 
+<p align="center">
+  <img src="docs/screenshots/modal-switch-fa.png" alt="Safe Restart Confirmation Modal" width="52%" />
+</p>
+
 ### 3. Sync Quota & Available Models
 - Requires the official **`agy` CLI** (`%LOCALAPPDATA%\agy\bin\agy.exe`).
 - Click **`↻`** on any card to refresh just that account, or **Sync All** in the bottom dock.
 - Click the model count chip (e.g., **`2 models`**) to open the detailed quota and models modal.
 
+<p align="center">
+  <img src="docs/screenshots/modal-quota-en.png" alt="Quota and Available Models Details" width="52%" />
+</p>
+
 ### 4. Optional In-App Antigravity Shortcut
 - Click **Add to Antigravity** in the bottom dock and restart Antigravity once.
 - **Account Switcher** appears in the sidebar and reads live data from `%LOCALAPPDATA%\AntigravitySwitcher\profiles.json` — new accounts appear automatically without reinstalling the plugin.
 - Language switching (**English / فارسی**) is also available directly inside the plugin panel.
+
+### 5. Language, Theme & Privacy Mode
+- Switch live between **English** (default) and **فارسی (RTL)**, and choose **Dark / Light / System** theme from the top header.
+- Toggle Privacy Mode to mask Gmail addresses across cards and dialogs for screenshots or screen sharing.
+
+<p align="center">
+  <img src="docs/screenshots/main-fa-dark.png" alt="Persian RTL — Dark Mode" width="49%" />
+  <img src="docs/screenshots/main-fa-light.png" alt="Persian RTL — Light Mode" width="49%" />
+</p>
 
 ---
 
