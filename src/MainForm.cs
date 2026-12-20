@@ -141,8 +141,8 @@ namespace AntigravitySwitcher
 
             Text = "Antigravity Switcher v" + Program.GetAppVersion();
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(860, 560);
-            Size = new Size(900, 650);
+            MinimumSize = new Size(960, 560);
+            Size = new Size(960, 650);
             RightToLeft = RightToLeft.No;
             RightToLeftLayout = false;
             Font = Theme.CreateFont(9.5f, FontStyle.Regular);

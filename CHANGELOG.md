@@ -3,6 +3,11 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.18.1] - 2026-12-21
+
+### Changed
+- افزایش حداقل عرض پنجرهٔ اصلی از `860` به `960` پیکسل (`MinimumSize = 960×560` و اندازهٔ اولیه `960×650`) برای فضای بهتر در هدر و کارت‌ها.
+
 ## [1.18.0] - 2026-12-21
 
 ### Added

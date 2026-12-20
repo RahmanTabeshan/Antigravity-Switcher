@@ -53,12 +53,12 @@
 
 Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest):
 
-1. **Windows Installer (Recommended):** `Antigravity-Switcher-Setup-1.18.0.exe`
+1. **Windows Installer (Recommended):** `Antigravity-Switcher-Setup-1.18.1.exe`
    - Per-user install to `%LOCALAPPDATA%\Programs\Antigravity Switcher\` (no Administrator prompt required)
    - Desktop & Start Menu shortcuts with the custom borderless icon
    - Optional checkbox during setup: **Add optional shortcut plugin inside Antigravity** (`mcp_config.json` is generated dynamically at install time)
    - Clean uninstaller in **Add/Remove Programs** (keeps saved account profiles intact)
-2. **Portable Single-File Executable:** `Antigravity-Switcher-Portable-1.18.0.exe`
+2. **Portable Single-File Executable:** `Antigravity-Switcher-Portable-1.18.1.exe`
 
 > Verify downloads against `SHA256SUMS.txt` attached to each release. Because this open-source binary is unsigned, Windows SmartScreen may show a warning — choose **More info → Run anyway** after verifying the checksum. See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
