@@ -133,8 +133,9 @@ Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravit
 └── config\plugins\account-switcher\         # Optional official global plugin
 ```
 
-- Zero tokens, cookies, keys, or passwords are read in plaintext, logged, exported, or committed to Git.
+- Credentials are read strictly in memory solely to persist/restore them locally encrypted with **Windows DPAPI** (`CurrentUser`) — never logged, exported, stored in plaintext, or committed to Git.
 - Config and vault writes use atomic temp-file + `File.Replace` + `.bak` with automatic rollback on failure.
+- During inactive quota sync (`QuotaSwap`), an encrypted recovery journal (`quotaswap.pending.dpapi`) ensures interrupted swaps automatically restore on the next run. (Note: if Antigravity refreshes its own token inside that brief window, a retry may be needed; also, signing out inside Antigravity intentionally does not wipe the prior saved vault so transient empty reads cannot cause data loss.)
 - Never modifies `app.asar` or `language_server.exe`.
 
 ---
@@ -149,7 +150,8 @@ Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravit
 | `--status` | Show running Antigravity/LS counts, active profile, and live credential count |
 | `--sync-quota [profile-id]` | Refresh quota and base models for one profile |
 | `--sync-all` | Refresh quota and base models for all saved profiles |
-| `--switch <profile-id>` | Safely switch to the specified profile |
+| `--set-language <fa\|en>` | Update UI language safely under `switcher.agylock` |
+| `--switch <profile-id> [--from-plugin]` | Safely switch to the specified profile (`--from-plugin` always confirms) |
 | `--tray` | Start minimized in the System Tray |
 | `--install-plugin` | Install the global `account-switcher` plugin |
 | `--uninstall-plugin` | Remove the global `account-switcher` plugin |

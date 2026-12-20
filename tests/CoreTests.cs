@@ -16,6 +16,7 @@ namespace AntigravitySwitcherTests
         {
             string tempRoot = Path.Combine(Path.GetTempPath(), "AgySwitcherTest_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempRoot);
+            Program.LogDirectoryOverride = tempRoot;
 
             try
             {
@@ -26,6 +27,8 @@ namespace AntigravitySwitcherTests
                 Run("ProfileStore.AddAndRemoveConstraints", delegate { TestProfileStoreAddAndRemove(tempRoot); });
                 Run("ProfileStore.SanitizeAndGenerateId", TestProfileIdHelpers);
                 Run("ProfileStore.RefreshAccountEmails", delegate { TestRefreshAccountEmails(tempRoot); });
+                Run("ProfileStore.NormalizeNullDupAndActive", delegate { TestNormalizeNullDupAndActive(tempRoot); });
+                Run("ProfileStore.CrossProcessQuotaSwapMarker", delegate { TestCrossProcessQuotaSwapMarker(tempRoot); });
                 Run("ProfileStore.TryReloadExisting", delegate { TestTryReloadExisting(tempRoot); });
                 Run("ProfileStore.PrettyPrintJson", TestPrettyPrintJson);
 
@@ -33,15 +36,22 @@ namespace AntigravitySwitcherTests
                 Run("Launcher.FindPreferredExe", delegate { TestLauncher(tempRoot); });
 
                 Run("CredentialVault.DpapiRoundTripAndZeroing", delegate { TestVaultRoundTrip(tempRoot); });
+                Run("CredentialVault.EmptySnapshotRoundTrip", delegate { TestEmptySnapshotRoundTrip(tempRoot); });
                 Run("CredentialVault.BackupRecoveryAndCorruption", delegate { TestVaultBackupRecovery(tempRoot); });
                 Run("CredentialVault.AllowlistDropsUnmanagedTargets", delegate { TestVaultAllowlist(tempRoot); });
                 Run("CredentialVault.ApplyRejectsUnmanagedTarget", TestVaultApplyRejectsUnmanaged);
 
                 Run("Program.PerformSwitchMissingTarget", delegate { TestPerformSwitchMissingTarget(tempRoot); });
+                Run("Program.MergeQuotaSnapshotPreservesConcurrentChanges", delegate { TestMergeQuotaSnapshot(tempRoot); });
+                Run("Program.UpdateLanguageAtomic", delegate { TestUpdateLanguageAtomic(tempRoot); });
+                Run("Program.PerformSwitchAlwaysConfirmWhenClosed", delegate { TestPerformSwitchAlwaysConfirm(tempRoot); });
 
                 Run("QuotaService.StripEffortAndDeduplicate", TestQuotaModels);
                 Run("QuotaService.FormatShortAndDetailed", TestQuotaFormatting);
+                Run("QuotaService.FormatDetailedHandlesNullGroups", TestQuotaFormatNullGroups);
                 Run("QuotaService.SnapshotInactiveWithoutVault", delegate { TestQuotaSnapshotInactive(tempRoot); });
+                Run("QuotaService.SwapPartialFailureRollsBack", delegate { TestQuotaSwapPartialFailureRollback(tempRoot); });
+                Run("QuotaService.SwapRestoreFailureKeepsJournal", delegate { TestQuotaSwapRestoreFailureKeepsJournal(tempRoot); });
 
                 Run("I18n.NormalizeAndLabels", TestI18n);
                 Run("Theme.ModesMaskAndDates", TestThemeHelpers);
@@ -49,6 +59,7 @@ namespace AntigravitySwitcherTests
             }
             finally
             {
+                Program.LogDirectoryOverride = null;
                 try { Directory.Delete(tempRoot, true); } catch { }
             }
 
@@ -299,6 +310,69 @@ namespace AntigravitySwitcherTests
             AssertEqual("new.owner@example.com", def.AccountEmail, "Updated default email mismatch");
         }
 
+        private static void TestNormalizeNullDupAndActive(string root)
+        {
+            string dir = NewSubDir(root, "ps-normalize");
+            var store = new ProfileStore(dir);
+            File.WriteAllText(
+                store.ConfigPath,
+                "{\"SchemaVersion\":1,\"ActiveProfileId\":\"nonexistent\",\"Profiles\":[null,{\"Id\":\"dup\",\"Name\":\"First\"},{\"Id\":\"DUP\",\"Name\":\"Second\"}]}",
+                Encoding.UTF8
+            );
+
+            string warn;
+            SwitcherConfig cfg = store.Load(out warn);
+            Assert(cfg.Profiles.Count == 3, "Expected default + 2 deduplicated profiles, got " + cfg.Profiles.Count);
+            foreach (ProfileItem item in cfg.Profiles)
+            {
+                Assert(item != null, "Normalize must remove null entries");
+            }
+            Assert(store.FindById(cfg, "dup") != null, "First duplicate ID must remain");
+            Assert(store.FindById(cfg, "DUP-2") != null, "Second duplicate ID must be renamed uniquely");
+            AssertEqual("default", cfg.ActiveProfileId, "Invalid ActiveProfileId must reset to default");
+            Assert(store.FindById(cfg, "missing") == null, "FindById must handle list safely");
+        }
+
+        private static void TestCrossProcessQuotaSwapMarker(string root)
+        {
+            string dir = NewSubDir(root, "ps-xp-marker");
+            string fakeDefaultDir = NewSubDir(root, "ps-xp-default-sys");
+            var store = new ProfileStore(dir);
+            string warn;
+            SwitcherConfig cfg = store.Load(out warn);
+            ProfileItem def = cfg.Profiles[0];
+            def.AccountEmail = "owner@example.com";
+            def.LastUsedAt = DateTime.UtcNow.AddMinutes(-5).ToString("o");
+            store.SaveAtomic(cfg);
+
+            string defStorage = Path.Combine(fakeDefaultDir, "app_storage.json");
+            DateTime swapWrite = DateTime.UtcNow.AddMinutes(10);
+            File.WriteAllText(defStorage, "{\"agy.onboarding.lastLoginUsername\":\"other@example.com\"}", Encoding.UTF8);
+            File.SetLastWriteTimeUtc(defStorage, swapWrite);
+
+            // Simulate another process having written quotaswap.marker, with in-memory static cleared
+            QuotaService.PersistQuotaSwapMarker(store, File.GetLastWriteTimeUtc(defStorage));
+            QuotaService.LastQuotaSwapDefaultStorageWriteUtc = DateTime.MinValue;
+            store.RefreshAccountEmails(cfg, fakeDefaultDir);
+            AssertEqual("owner@example.com", def.AccountEmail, "Disk quotaswap.marker must protect default email cross-process");
+
+            // Simulate an active pending journal from another process
+            DateTime anotherWrite = DateTime.UtcNow.AddMinutes(12);
+            File.WriteAllText(defStorage, "{\"agy.onboarding.lastLoginUsername\":\"pending@example.com\"}", Encoding.UTF8);
+            File.SetLastWriteTimeUtc(defStorage, anotherWrite);
+            string journalPath = QuotaService.GetPendingJournalPath(store);
+            CredentialVault.SaveSnapshotFileAtomic(journalPath, new List<CredentialEntry>());
+            try
+            {
+                store.RefreshAccountEmails(cfg, fakeDefaultDir);
+                AssertEqual("owner@example.com", def.AccountEmail, "Pending journal must block reading default app_storage.json");
+            }
+            finally
+            {
+                if (File.Exists(journalPath)) File.Delete(journalPath);
+            }
+        }
+
         private static void TestTryReloadExisting(string root)
         {
             string dir = NewSubDir(root, "ps-reload");
@@ -404,6 +478,15 @@ namespace AntigravitySwitcherTests
             foreach (byte b in loaded[1].Blob) Assert(b == 0, "ClearEntriesInMemory must zero blob 1");
         }
 
+        private static void TestEmptySnapshotRoundTrip(string root)
+        {
+            string snapPath = Path.Combine(NewSubDir(root, "vault-empty-snap"), "quotaswap.pending.dpapi");
+            CredentialVault.SaveSnapshotFileAtomic(snapPath, new List<CredentialEntry>());
+            Assert(File.Exists(snapPath), "Empty snapshot file must be created");
+            List<CredentialEntry> loaded = CredentialVault.LoadSnapshotFile(snapPath);
+            Assert(loaded != null && loaded.Count == 0, "Empty snapshot must decrypt to 0 entries");
+        }
+
         private static void TestVaultBackupRecovery(string root)
         {
             string dir = NewSubDir(root, "vault-bak");
@@ -495,6 +578,178 @@ namespace AntigravitySwitcherTests
             string err;
             bool ok = Program.PerformSwitch(store, cfg, "does-not-exist", true, out err);
             Assert(!ok && !string.IsNullOrEmpty(err), "PerformSwitch must fail cleanly on unknown profile");
+
+            string logPath = Path.Combine(root, "switch.log");
+            Assert(File.Exists(logPath), "Test switch.log should be redirected into temp root");
+            string logText = File.ReadAllText(logPath, Encoding.UTF8);
+            Assert(logText.Contains("target=does-not-exist"), "Redirected log should contain test entry");
+            Assert(System.Text.RegularExpressions.Regex.IsMatch(logText, @"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"), "Log timestamp must be UTC ISO-8601");
+            Assert(!File.Exists(Path.Combine(root, "switch.log.lock")), "switch.log.lock must be cleaned up");
+        }
+
+        private static void TestMergeQuotaSnapshot(string root)
+        {
+            string dir = NewSubDir(root, "merge-quota");
+            var store = new ProfileStore(dir);
+            string warn;
+            SwitcherConfig cfg = store.Load(out warn);
+            ProfileItem p2 = store.AddProfile(cfg, "Second", "", "#10B981");
+
+            // Simulate concurrent change in GUI while CLI sync was running
+            cfg.ActiveProfileId = p2.Id;
+            cfg.Language = "fa";
+            cfg.ThemeMode = "light";
+            store.SaveAtomic(cfg);
+
+            var snap = new QuotaSnapshot { UpdatedAt = "2026-12-21T00:00:00Z" };
+            string err;
+            bool ok = Program.MergeQuotaSnapshot(store, "default", snap, out err);
+            Assert(ok, "MergeQuotaSnapshot must succeed: " + err);
+
+            SwitcherConfig reloaded = store.TryReloadExisting();
+            AssertEqual(p2.Id, reloaded.ActiveProfileId, "MergeQuotaSnapshot must preserve concurrent ActiveProfileId");
+            AssertEqual("fa", reloaded.Language, "MergeQuotaSnapshot must preserve concurrent Language");
+            AssertEqual("light", reloaded.ThemeMode, "MergeQuotaSnapshot must preserve concurrent ThemeMode");
+            ProfileItem def = store.FindById(reloaded, "default");
+            Assert(def != null && def.Quota != null && def.Quota.UpdatedAt == "2026-12-21T00:00:00Z", "Quota must be merged onto target profile");
+        }
+
+        private static void TestUpdateLanguageAtomic(string root)
+        {
+            string dir = NewSubDir(root, "set-lang");
+            var store = new ProfileStore(dir);
+            string warn;
+            store.Load(out warn);
+
+            string err;
+            Assert(Program.UpdateLanguageAtomic(store, "fa", out err), "UpdateLanguageAtomic(fa) failed: " + err);
+            AssertEqual("fa", store.TryReloadExisting().Language, "Language should be updated to fa");
+            Assert(File.Exists(store.BackupPath), "profiles.json.bak should be updated");
+        }
+
+        private static void TestPerformSwitchAlwaysConfirm(string root)
+        {
+            string dir = NewSubDir(root, "switch-confirm");
+            var store = new ProfileStore(dir);
+            string warn;
+            SwitcherConfig cfg = store.Load(out warn);
+            string fakeExe = Path.Combine(NewSubDir(root, "switch-confirm-bin"), "Antigravity.exe");
+            File.WriteAllText(fakeExe, "stub", Encoding.UTF8);
+            cfg.AntigravityExePath = fakeExe;
+            store.SaveAtomic(cfg);
+
+            bool prompted = false;
+            string err;
+            bool ok = Program.PerformSwitch(
+                store,
+                cfg,
+                "default",
+                false,
+                out err,
+                null,
+                delegate(string title, string message, ModernDialogKind kind, string okText, string cancelText, bool danger)
+                {
+                    prompted = true;
+                    return false;
+                },
+                true
+            );
+            Assert(prompted, "alwaysConfirm must prompt even when Antigravity is not running");
+            Assert(!ok && string.IsNullOrEmpty(err), "Declining confirmation must cancel cleanly without error");
+        }
+
+        private static void TestQuotaFormatNullGroups()
+        {
+            var profile = new ProfileItem
+            {
+                Id = "p1",
+                Name = "Demo",
+                Quota = new QuotaSnapshot { UpdatedAt = DateTime.UtcNow.ToString("o"), Groups = null, AvailableModels = null }
+            };
+            string report = QuotaService.FormatDetailedReport(profile);
+            Assert(report.Contains("Account: Demo"), "FormatDetailedReport must handle null Groups safely");
+        }
+
+        private static void TestQuotaSwapPartialFailureRollback(string root)
+        {
+            string dir = NewSubDir(root, "swap-partial-fail");
+            var store = new ProfileStore(dir);
+            string warn;
+            store.Load(out warn);
+
+            var live = new List<CredentialEntry>
+            {
+                new CredentialEntry { TargetName = "gemini:antigravity", UserName = "live", Persist = 2, Blob = new byte[] { 1, 2 } }
+            };
+            var target = new List<CredentialEntry>
+            {
+                new CredentialEntry { TargetName = "gemini:antigravity", UserName = "target", Persist = 2, Blob = new byte[] { 3, 4 } }
+            };
+
+            bool targetAttempted = false;
+            bool rolledBack = false;
+            string err;
+            QuotaSnapshot snap = QuotaService.ExecuteQuotaSwap(
+                store,
+                "p2",
+                delegate { return live; },
+                delegate { return target; },
+                delegate(List<CredentialEntry> entries)
+                {
+                    if (!targetAttempted)
+                    {
+                        targetAttempted = true;
+                        throw new InvalidOperationException("Simulated partial write failure");
+                    }
+                    rolledBack = (entries != null && entries.Count == 1 && entries[0].UserName == "live");
+                },
+                delegate(out string fetchErr) { fetchErr = null; return new QuotaSnapshot(); },
+                out err
+            );
+            Assert(snap == null, "Partial swap failure must return null");
+            Assert(rolledBack, "Partial swap failure must roll back live snapshot");
+            Assert(!QuotaService.HasPendingJournal(store), "Pending journal must be removed after successful rollback");
+        }
+
+        private static void TestQuotaSwapRestoreFailureKeepsJournal(string root)
+        {
+            string dir = NewSubDir(root, "swap-restore-fail");
+            var store = new ProfileStore(dir);
+            string warn;
+            store.Load(out warn);
+
+            var live = new List<CredentialEntry>
+            {
+                new CredentialEntry { TargetName = "gemini:antigravity", UserName = "live", Persist = 2, Blob = new byte[] { 1, 2 } }
+            };
+            var target = new List<CredentialEntry>
+            {
+                new CredentialEntry { TargetName = "gemini:antigravity", UserName = "target", Persist = 2, Blob = new byte[] { 3, 4 } }
+            };
+
+            int callCount = 0;
+            string err;
+            QuotaSnapshot snap = QuotaService.ExecuteQuotaSwap(
+                store,
+                "p2",
+                delegate { return live; },
+                delegate { return target; },
+                delegate(List<CredentialEntry> entries)
+                {
+                    callCount++;
+                    if (callCount >= 2)
+                    {
+                        throw new InvalidOperationException("Simulated restore failure");
+                    }
+                },
+                delegate(out string fetchErr) { fetchErr = null; return new QuotaSnapshot { UpdatedAt = "2026-12-21T00:00:00Z" }; },
+                out err
+            );
+            Assert(snap == null, "Restore failure must return null so caller does not report false success");
+            Assert(!string.IsNullOrEmpty(err) && err.Contains("recovery journal"), "Restore failure must report honest recovery message: " + err);
+            Assert(QuotaService.HasPendingJournal(store), "Pending journal must remain on disk when restore fails");
+            List<CredentialEntry> recoveredEntries = CredentialVault.LoadSnapshotFile(QuotaService.GetPendingJournalPath(store));
+            Assert(recoveredEntries.Count == 1 && recoveredEntries[0].UserName == "live", "Pending journal must contain original live snapshot");
         }
 
         private static void TestQuotaModels()
@@ -613,8 +868,14 @@ namespace AntigravitySwitcherTests
             PluginInstaller.InstallTo(fakeExe, targetDir);
             Assert(File.Exists(Path.Combine(targetDir, "plugin.json")), "plugin.json must be installed");
             Assert(File.Exists(Path.Combine(targetDir, "mcp_server.js")), "mcp_server.js must be installed");
-            Assert(File.Exists(Path.Combine(targetDir, "mcp_config.json")), "mcp_config.json must be generated");
-            Assert(File.Exists(Path.Combine(targetDir, "launcher-config.json")), "launcher-config.json must be generated");
+            string mcpCfgPath = Path.Combine(targetDir, "mcp_config.json");
+            string launcherCfgPath = Path.Combine(targetDir, "launcher-config.json");
+            Assert(File.Exists(mcpCfgPath), "mcp_config.json must be generated");
+            Assert(File.Exists(launcherCfgPath), "launcher-config.json must be generated");
+            string mcpCfgText = File.ReadAllText(mcpCfgPath, Encoding.UTF8);
+            string launcherCfgText = File.ReadAllText(launcherCfgPath, Encoding.UTF8);
+            Assert(mcpCfgText.Contains("mcp_server.js"), "mcp_config.json must reference mcp_server.js");
+            Assert(launcherCfgText.Contains("Antigravity Switcher.exe"), "launcher-config.json must reference executable");
 
             // Refuse deleting a path outside expected plugins root
             string decoyDir = NewSubDir(root, "decoy-keep");

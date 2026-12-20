@@ -134,7 +134,7 @@ namespace AntigravitySwitcher
                         return Normalize(recovered);
                     }
 
-                    string corruptCopy = _configPath + ".corrupt." + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                    string corruptCopy = _configPath + ".corrupt." + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
                     try { File.Copy(_configPath, corruptCopy, true); } catch { }
                     warningMessage = I18n.T(
                         "فایل تنظیمات قابل خواندن نبود و یک تنظیمات پیش‌فرض جدید ساخته شد.",
@@ -167,8 +167,8 @@ namespace AntigravitySwitcher
             lock (_syncRoot)
             {
                 bool changed = false;
-                bool quotaSwapActive = QuotaService.IsQuotaSwapInProgress;
-                DateTime quotaSwapTouchedUtc = QuotaService.LastQuotaSwapDefaultStorageWriteUtc;
+                bool quotaSwapActive = QuotaService.IsQuotaSwapInProgress || QuotaService.HasPendingJournal(this);
+                DateTime quotaSwapTouchedUtc = QuotaService.GetEffectiveQuotaSwapDefaultStorageWriteUtc(this);
 
                 foreach (ProfileItem p in config.Profiles)
                 {
@@ -481,6 +481,7 @@ namespace AntigravitySwitcher
             if (config == null || config.Profiles == null || string.IsNullOrWhiteSpace(id)) return null;
             foreach (ProfileItem p in config.Profiles)
             {
+                if (p == null) continue;
                 if (string.Equals(p.Id, id.Trim(), StringComparison.OrdinalIgnoreCase))
                     return p;
             }
@@ -541,22 +542,72 @@ namespace AntigravitySwitcher
         {
             if (cfg.SchemaVersion <= 0) cfg.SchemaVersion = 1;
             if (cfg.Profiles == null) cfg.Profiles = new List<ProfileItem>();
+            cfg.Profiles.RemoveAll(p => p == null);
+
+            var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool hasDefault = false;
             foreach (ProfileItem p in cfg.Profiles)
             {
-                if (p == null) continue;
-                if (string.IsNullOrWhiteSpace(p.Id)) p.Id = "profile-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                if (string.IsNullOrWhiteSpace(p.Id))
+                {
+                    p.Id = "profile-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                }
+                else
+                {
+                    p.Id = p.Id.Trim();
+                }
+
+                if (seenIds.Contains(p.Id))
+                {
+                    string baseId = p.Id;
+                    int suffix = 2;
+                    while (seenIds.Contains(baseId + "-" + suffix)) suffix++;
+                    p.Id = baseId + "-" + suffix;
+                }
+                seenIds.Add(p.Id);
+
                 if (string.IsNullOrWhiteSpace(p.Name)) p.Name = p.Id;
                 if (!IsValidHexColor(p.ColorHex)) p.ColorHex = "#2563EB";
                 if (p.IsDefaultSystemProfile) hasDefault = true;
             }
             if (!hasDefault)
             {
-                cfg.Profiles.Insert(0, CreateDefaultConfig().Profiles[0]);
+                ProfileItem def = CreateDefaultConfig().Profiles[0];
+                if (seenIds.Contains(def.Id))
+                {
+                    int suffix = 2;
+                    while (seenIds.Contains("default-" + suffix)) suffix++;
+                    def.Id = "default-" + suffix;
+                }
+                cfg.Profiles.Insert(0, def);
             }
-            if (string.IsNullOrWhiteSpace(cfg.ActiveProfileId))
+
+            bool activeValid = false;
+            if (!string.IsNullOrWhiteSpace(cfg.ActiveProfileId))
             {
-                cfg.ActiveProfileId = cfg.Profiles[0].Id;
+                string trimmedActive = cfg.ActiveProfileId.Trim();
+                foreach (ProfileItem p in cfg.Profiles)
+                {
+                    if (string.Equals(p.Id, trimmedActive, StringComparison.OrdinalIgnoreCase))
+                    {
+                        cfg.ActiveProfileId = p.Id;
+                        activeValid = true;
+                        break;
+                    }
+                }
+            }
+            if (!activeValid)
+            {
+                ProfileItem fallback = cfg.Profiles[0];
+                foreach (ProfileItem p in cfg.Profiles)
+                {
+                    if (p.IsDefaultSystemProfile)
+                    {
+                        fallback = p;
+                        break;
+                    }
+                }
+                cfg.ActiveProfileId = fallback.Id;
             }
             return cfg;
         }

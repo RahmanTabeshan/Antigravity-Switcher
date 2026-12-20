@@ -14,6 +14,8 @@ namespace AntigravitySwitcher
     {
         private static int _quotaSwapDepth;
         private static long _lastQuotaSwapDefaultStorageTicks;
+        private const string PendingJournalFileName = "quotaswap.pending.dpapi";
+        private const string MarkerFileName = "quotaswap.marker";
 
         public static bool IsQuotaSwapInProgress
         {
@@ -30,6 +32,125 @@ namespace AntigravitySwitcher
             internal set
             {
                 Interlocked.Exchange(ref _lastQuotaSwapDefaultStorageTicks, value == DateTime.MinValue ? 0 : value.ToUniversalTime().Ticks);
+            }
+        }
+
+        internal static string GetPendingJournalPath(ProfileStore store)
+        {
+            return Path.Combine(store.RootDir, PendingJournalFileName);
+        }
+
+        internal static string GetMarkerPath(ProfileStore store)
+        {
+            return Path.Combine(store.RootDir, MarkerFileName);
+        }
+
+        internal static bool HasPendingJournal(ProfileStore store)
+        {
+            if (store == null) return false;
+            try { return File.Exists(GetPendingJournalPath(store)); }
+            catch { return false; }
+        }
+
+        internal static DateTime GetEffectiveQuotaSwapDefaultStorageWriteUtc(ProfileStore store)
+        {
+            DateTime mem = LastQuotaSwapDefaultStorageWriteUtc;
+            DateTime disk = DateTime.MinValue;
+            if (store != null)
+            {
+                try
+                {
+                    string markerPath = GetMarkerPath(store);
+                    if (File.Exists(markerPath))
+                    {
+                        string raw = File.ReadAllText(markerPath, Encoding.UTF8).Trim();
+                        long ticks;
+                        if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out ticks) && ticks > 0)
+                        {
+                            disk = new DateTime(ticks, DateTimeKind.Utc);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return disk > mem ? disk : mem;
+        }
+
+        internal static void PersistQuotaSwapMarker(ProfileStore store, DateTime storageWriteUtc)
+        {
+            if (store == null || storageWriteUtc == DateTime.MinValue) return;
+            DateTime utc = storageWriteUtc.ToUniversalTime();
+            LastQuotaSwapDefaultStorageWriteUtc = utc;
+            string markerPath = GetMarkerPath(store);
+            string tmp = markerPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(store.RootDir);
+                File.WriteAllText(tmp, utc.Ticks.ToString(CultureInfo.InvariantCulture), new UTF8Encoding(false));
+                if (File.Exists(markerPath))
+                {
+                    File.Replace(tmp, markerPath, null, true);
+                }
+                else
+                {
+                    File.Move(tmp, markerPath);
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// If a previous QuotaSwap was killed or failed to restore, recovers the
+        /// DPAPI-encrypted live credential snapshot from quotaswap.pending.dpapi.
+        /// Call while NOT holding switcher.agylock (it acquires it only if a journal exists).
+        /// </summary>
+        public static bool RecoverPendingQuotaSwap(ProfileStore store)
+        {
+            if (store == null || !HasPendingJournal(store)) return false;
+            using (FileLockHandle lockHandle = ProcessGuard.AcquireLock(store.LockPath, 5000))
+            {
+                if (lockHandle == null) return false;
+                return RecoverPendingQuotaSwapUnderLock(store);
+            }
+        }
+
+        internal static bool RecoverPendingQuotaSwapUnderLock(ProfileStore store)
+        {
+            string journalPath = GetPendingJournalPath(store);
+            if (!File.Exists(journalPath)) return false;
+            List<CredentialEntry> entries = null;
+            try
+            {
+                entries = CredentialVault.LoadSnapshotFile(journalPath);
+                CredentialVault.ApplyLiveCredentials(entries);
+                TryDeleteFile(journalPath);
+                Program.LogStep("QuotaSwap RECOVERED from pending journal");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Program.LogStep("QuotaSwap RECOVERY FAILED: " + ex.GetType().Name + ": " + ex.Message);
+                return false;
+            }
+            finally
+            {
+                CredentialVault.ClearEntriesInMemory(entries);
+            }
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path)) File.Delete(path);
+            }
+            catch
+            {
             }
         }
 
@@ -91,7 +212,24 @@ namespace AntigravitySwitcher
             int usageExit = RunProcess(agyExe, "usage --json", 15000, out usageOut, out usageErr);
             if (usageExit != 0 || string.IsNullOrWhiteSpace(usageOut))
             {
+                if (usageExit == -2)
+                {
+                    errorMessage = I18n.T(
+                        "خواندن سهمیه از ابزار agy.exe به پایان زمان مجاز (timeout) رسید.",
+                        "Reading quota from agy.exe timed out."
+                    );
+                    return null;
+                }
                 string detail = TruncateDetail(usageErr);
+                if (!string.IsNullOrEmpty(usageErr) &&
+                    usageErr.IndexOf("Eligibility check failed", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    errorMessage = I18n.T(
+                        "بررسی واجدشرایط بودن این اکانت در agy.exe ناموفق بود (ممکن است موقعیت جغرافیایی/IPv6 یا منطقهٔ حساب پشتیبانی نشود).",
+                        "Eligibility check failed in agy.exe for this account (location/IPv6 or account region may not be supported)."
+                    ) + (detail.Length > 0 ? "\n" + detail : "");
+                    return null;
+                }
                 errorMessage = I18n.T(
                     "خواندن سهمیه از agy usage --json ناموفق بود (کد خروج: " + usageExit + ")" + (detail.Length > 0 ? ": " + detail : "."),
                     "Failed to read quota from agy usage --json (exit code: " + usageExit + ")" + (detail.Length > 0 ? ": " + detail : ".")
@@ -218,23 +356,6 @@ namespace AntigravitySwitcher
                 return null;
             }
 
-            bool isActive = string.Equals(targetId, activeProfileId, StringComparison.OrdinalIgnoreCase);
-            if (isActive)
-            {
-                return FetchActiveQuotaAndModels(out errorMessage);
-            }
-
-            string safeTargetId = ProfileStore.SanitizeProfileId(targetId);
-            string targetVaultDir = Path.Combine(store.ProfilesDir, safeTargetId);
-            if (!CredentialVault.HasSavedVault(targetVaultDir))
-            {
-                errorMessage = I18n.T(
-                    "این اکانت هنوز نشست ذخیره‌شده ندارد. ابتدا یک بار روی آن سوییچ و وارد شوید.",
-                    "This account has no saved session yet. Switch to it and sign in once first."
-                );
-                return null;
-            }
-
             using (FileLockHandle lockHandle = ProcessGuard.AcquireLock(store.LockPath, 8000))
             {
                 if (lockHandle == null)
@@ -246,58 +367,177 @@ namespace AntigravitySwitcher
                     return null;
                 }
 
-                List<CredentialEntry> liveSnapshot = null;
-                List<CredentialEntry> targetCreds = null;
-                bool swapped = false;
-                DateTime defaultStorageBeforeUtc = GetDefaultAppStorageWriteTimeUtc();
-                Interlocked.Increment(ref _quotaSwapDepth);
-
-                try
+                // Recover any interrupted prior swap before reading or modifying live credentials
+                if (HasPendingJournal(store) && !RecoverPendingQuotaSwapUnderLock(store))
                 {
-                    liveSnapshot = CredentialVault.ReadLiveCredentials();
-                    bool recovered;
-                    targetCreds = CredentialVault.LoadVault(targetVaultDir, out recovered);
-                    if (targetCreds == null || targetCreds.Count == 0)
-                    {
-                        errorMessage = I18n.T("نشست ذخیره‌شدهٔ این اکانت خالی است.", "Saved session for this account is empty.");
-                        return null;
-                    }
-
-                    CredentialVault.ApplyLiveCredentials(targetCreds);
-                    swapped = true;
-                    Program.LogStep("QuotaSwap START target=" + safeTargetId);
-
-                    return FetchActiveQuotaAndModels(out errorMessage);
-                }
-                catch (Exception ex)
-                {
-                    errorMessage = I18n.T("خطا در خواندن سهمیهٔ این اکانت: ", "Failed to read quota for this account: ") + ex.Message;
+                    errorMessage = I18n.T(
+                        "بازیابی نشست نیمه‌تمام قبلی ناموفق بود. لطفاً اکانت فعال خود را بررسی کنید.",
+                        "Failed to recover a previously interrupted quota swap. Please verify your active account."
+                    );
                     return null;
                 }
-                finally
+
+                // Reload authoritative ActiveProfileId under the lock instead of trusting a stale caller snapshot
+                SwitcherConfig latestCfg = store.TryReloadExisting();
+                string effectiveActiveId = (latestCfg != null && !string.IsNullOrWhiteSpace(latestCfg.ActiveProfileId))
+                    ? latestCfg.ActiveProfileId
+                    : activeProfileId;
+
+                bool isActive = string.Equals(targetId, effectiveActiveId, StringComparison.OrdinalIgnoreCase);
+                if (isActive)
                 {
-                    DateTime defaultStorageAfterUtc = GetDefaultAppStorageWriteTimeUtc();
-                    if (defaultStorageAfterUtc != DateTime.MinValue && defaultStorageAfterUtc != defaultStorageBeforeUtc)
+                    DateTime beforeUtc = GetDefaultAppStorageWriteTimeUtc();
+                    Interlocked.Increment(ref _quotaSwapDepth);
+                    try
                     {
-                        LastQuotaSwapDefaultStorageWriteUtc = defaultStorageAfterUtc;
+                        return FetchActiveQuotaAndModels(out errorMessage);
                     }
-                    if (swapped && liveSnapshot != null)
+                    finally
+                    {
+                        DateTime afterUtc = GetDefaultAppStorageWriteTimeUtc();
+                        if (afterUtc != DateTime.MinValue && afterUtc != beforeUtc)
+                        {
+                            PersistQuotaSwapMarker(store, afterUtc);
+                        }
+                        Interlocked.Decrement(ref _quotaSwapDepth);
+                    }
+                }
+
+                string safeTargetId = ProfileStore.SanitizeProfileId(targetId);
+                string targetVaultDir = Path.Combine(store.ProfilesDir, safeTargetId);
+                if (!CredentialVault.HasSavedVault(targetVaultDir))
+                {
+                    errorMessage = I18n.T(
+                        "این اکانت هنوز نشست ذخیره‌شده ندارد. ابتدا یک بار روی آن سوییچ و وارد شوید.",
+                        "This account has no saved session yet. Switch to it and sign in once first."
+                    );
+                    return null;
+                }
+
+                return ExecuteQuotaSwap(
+                    store,
+                    safeTargetId,
+                    CredentialVault.ReadLiveCredentials,
+                    delegate
+                    {
+                        bool recovered;
+                        return CredentialVault.LoadVault(targetVaultDir, out recovered);
+                    },
+                    CredentialVault.ApplyLiveCredentials,
+                    delegate(out string fetchErr)
+                    {
+                        return FetchActiveQuotaAndModels(out fetchErr);
+                    },
+                    out errorMessage
+                );
+            }
+        }
+
+        internal delegate QuotaSnapshot QuotaFetchFunc(out string errorMessage);
+
+        internal static QuotaSnapshot ExecuteQuotaSwap(
+            ProfileStore store,
+            string safeTargetId,
+            Func<List<CredentialEntry>> readLive,
+            Func<List<CredentialEntry>> loadTarget,
+            Action<List<CredentialEntry>> applyLive,
+            QuotaFetchFunc fetchQuota,
+            out string errorMessage)
+        {
+            errorMessage = null;
+            List<CredentialEntry> liveSnapshot = null;
+            List<CredentialEntry> targetCreds = null;
+            bool journalWritten = false;
+            bool attemptSwap = false;
+            bool restoreFailed = false;
+            QuotaSnapshot result = null;
+            string journalPath = GetPendingJournalPath(store);
+            DateTime defaultStorageBeforeUtc = GetDefaultAppStorageWriteTimeUtc();
+            Interlocked.Increment(ref _quotaSwapDepth);
+
+            try
+            {
+                liveSnapshot = readLive() ?? new List<CredentialEntry>();
+                targetCreds = loadTarget();
+                if (targetCreds == null || targetCreds.Count == 0)
+                {
+                    errorMessage = I18n.T("نشست ذخیره‌شدهٔ این اکانت خالی است.", "Saved session for this account is empty.");
+                    return null;
+                }
+
+                // Write encrypted recovery journal BEFORE touching live Credential Manager
+                CredentialVault.SaveSnapshotFileAtomic(journalPath, liveSnapshot);
+                journalWritten = true;
+
+                // Mark swap started BEFORE calling applyLive so partial failures still roll back
+                attemptSwap = true;
+                Program.LogStep("QuotaSwap START target=" + safeTargetId);
+                applyLive(targetCreds);
+
+                result = fetchQuota(out errorMessage);
+            }
+            catch (Exception ex)
+            {
+                errorMessage = I18n.T("خطا در خواندن سهمیهٔ این اکانت: ", "Failed to read quota for this account: ") + ex.Message;
+                result = null;
+            }
+            finally
+            {
+                // Persist default app_storage.json marker BEFORE clearing pending journal (gap-free cross-process guard)
+                DateTime defaultStorageAfterUtc = GetDefaultAppStorageWriteTimeUtc();
+                if (defaultStorageAfterUtc != DateTime.MinValue && defaultStorageAfterUtc != defaultStorageBeforeUtc)
+                {
+                    PersistQuotaSwapMarker(store, defaultStorageAfterUtc);
+                }
+
+                if (attemptSwap && liveSnapshot != null)
+                {
+                    bool restored = false;
+                    for (int attempt = 1; attempt <= 2; attempt++)
                     {
                         try
                         {
-                            CredentialVault.ApplyLiveCredentials(liveSnapshot);
+                            applyLive(liveSnapshot);
+                            restored = true;
                             Program.LogStep("QuotaSwap RESTORED target=" + safeTargetId);
+                            break;
                         }
-                        catch
+                        catch (Exception rbEx)
                         {
-                            Program.LogStep("QuotaSwap RESTORE FAILED target=" + safeTargetId);
+                            Program.LogStep("QuotaSwap RESTORE ATTEMPT " + attempt + " FAILED target=" + safeTargetId + ": " + rbEx.GetType().Name);
+                            if (attempt == 1) Thread.Sleep(150);
                         }
                     }
-                    CredentialVault.ClearEntriesInMemory(liveSnapshot);
-                    CredentialVault.ClearEntriesInMemory(targetCreds);
-                    Interlocked.Decrement(ref _quotaSwapDepth);
+
+                    if (restored)
+                    {
+                        if (journalWritten) TryDeleteFile(journalPath);
+                    }
+                    else
+                    {
+                        restoreFailed = true;
+                        Program.LogStep("QuotaSwap RESTORE FAILED target=" + safeTargetId + "; pending journal kept");
+                    }
+                }
+                else if (journalWritten)
+                {
+                    TryDeleteFile(journalPath);
+                }
+
+                CredentialVault.ClearEntriesInMemory(liveSnapshot);
+                CredentialVault.ClearEntriesInMemory(targetCreds);
+                Interlocked.Decrement(ref _quotaSwapDepth);
+
+                if (restoreFailed)
+                {
+                    errorMessage = I18n.T(
+                        "بازیابی نشست اکانت فعال پس از خواندن سهمیه ناموفق بود. نسخهٔ بازیابی رمزگذاری‌شده ذخیره شد و در اجرای بعدی به‌صورت خودکار بازیابی می‌شود.",
+                        "Failed to restore the active account session after reading quota. An encrypted recovery journal was kept and will auto-restore on the next run."
+                    );
                 }
             }
+
+            return restoreFailed ? null : result;
         }
 
         private static readonly Regex EffortSuffixRegex = new Regex(
@@ -359,6 +599,7 @@ namespace AntigravitySwitcher
 
         public static string FormatDetailedReport(ProfileItem profile)
         {
+            if (profile == null) return "";
             var sb = new StringBuilder();
             sb.AppendLine(I18n.T("اکانت: ", "Account: ") + profile.DisplayName);
             QuotaSnapshot q = profile.Quota;
@@ -371,31 +612,39 @@ namespace AntigravitySwitcher
             DateTime updatedUtc;
             if (DateTime.TryParse(q.UpdatedAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out updatedUtc))
             {
-                sb.AppendLine(I18n.T("آخرین همگام‌سازی: ", "Last synced: ") + updatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"));
+                sb.AppendLine(I18n.T("آخرین همگام‌سازی: ", "Last synced: ") + updatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
             }
 
             sb.AppendLine();
-            foreach (QuotaGroup g in q.Groups)
+            if (q.Groups != null)
             {
-                sb.AppendLine("■ " + g.Name);
-                if (!string.IsNullOrWhiteSpace(g.Description))
+                foreach (QuotaGroup g in q.Groups)
                 {
-                    sb.AppendLine("  " + g.Description);
-                }
-                foreach (QuotaBucket b in g.Buckets)
-                {
-                    int pct = b.RemainingFraction >= 0
-                        ? (int)Math.Round(Math.Max(0, Math.Min(1, b.RemainingFraction)) * 100.0)
-                        : -1;
-                    string resetLocal = "";
-                    DateTime resetUtc;
-                    if (DateTime.TryParse(b.ResetTime, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out resetUtc))
+                    if (g == null) continue;
+                    sb.AppendLine("■ " + g.Name);
+                    if (!string.IsNullOrWhiteSpace(g.Description))
                     {
-                        resetLocal = I18n.T(" (ریست: ", " (Resets: ") + resetUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + ")";
+                        sb.AppendLine("  " + g.Description);
                     }
-                    sb.AppendLine("  - " + b.Name + ": " + (pct >= 0 ? pct + "%" : I18n.T("نامشخص", "Unknown")) + resetLocal);
+                    if (g.Buckets != null)
+                    {
+                        foreach (QuotaBucket b in g.Buckets)
+                        {
+                            if (b == null) continue;
+                            int pct = b.RemainingFraction >= 0
+                                ? (int)Math.Round(Math.Max(0, Math.Min(1, b.RemainingFraction)) * 100.0)
+                                : -1;
+                            string resetLocal = "";
+                            DateTime resetUtc;
+                            if (DateTime.TryParse(b.ResetTime, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out resetUtc))
+                            {
+                                resetLocal = I18n.T(" (ریست: ", " (Resets: ") + resetUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + ")";
+                            }
+                            sb.AppendLine("  - " + b.Name + ": " + (pct >= 0 ? pct + "%" : I18n.T("نامشخص", "Unknown")) + resetLocal);
+                        }
+                    }
+                    sb.AppendLine();
                 }
-                sb.AppendLine();
             }
 
             var distinctModels = GetDistinctBaseModels(q.AvailableModels);
@@ -459,8 +708,8 @@ namespace AntigravitySwitcher
                     try { if (!proc.HasExited) proc.Kill(); } catch { }
                     return -2;
                 }
-                stdout = outTask.Result ?? "";
-                stderr = errTask.Result ?? "";
+                if (outTask.Wait(1500)) stdout = outTask.Result ?? "";
+                if (errTask.Wait(1500)) stderr = errTask.Result ?? "";
                 return proc.ExitCode;
             }
         }

@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.16.2"
+  #define MyAppVersion "1.17.0"
 #endif
 
 #define MyAppName "Antigravity Switcher"

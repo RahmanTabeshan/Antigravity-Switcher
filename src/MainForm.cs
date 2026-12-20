@@ -115,6 +115,7 @@ namespace AntigravitySwitcher
 
         private string _lastCardsSignature = "";
         private readonly HashSet<string> _syncingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly object _syncingIdsLock = new object();
         private bool _isSyncAllRunning;
         private bool _isSwitchRunning;
         private DateTime _lastConfigWriteUtc = DateTime.MinValue;
@@ -794,7 +795,7 @@ namespace AntigravitySwitcher
                 _btnAdd.TextColor = Color.White;
 
                 _btnSync.RtlText = I18n.IsRtl;
-                _btnSync.Enabled = !_isSyncAllRunning;
+                _btnSync.Enabled = !_isSyncAllRunning && !_isSwitchRunning && !HasAnySyncing();
                 _btnSync.Text = _isSyncAllRunning
                     ? I18n.T("در حال به‌روزرسانی…", "Syncing…")
                     : I18n.T("همگام‌سازی همه", "Sync All");
@@ -880,6 +881,7 @@ namespace AntigravitySwitcher
               .Append(Theme.IsDark ? "D" : "L").Append('|');
             foreach (ProfileItem p in _config.Profiles)
             {
+                if (p == null) continue;
                 sb.Append(p.Id).Append(',')
                   .Append(p.Name).Append(',')
                   .Append(p.AccountEmail).Append(',')
@@ -930,7 +932,7 @@ namespace AntigravitySwitcher
                     bool isActive = string.Equals(p.Id, _config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
                     var card = new AccountCard(p, isActive, _config.PrivacyMode)
                     {
-                        IsSyncing = _syncingIds.Contains(p.Id)
+                        IsSyncing = IsSyncingId(p.Id)
                     };
                     card.SwitchRequested += (s, e) => SwitchToProfile(capture);
                     card.SyncRequested += (s, e) => SyncSingleProfileAsync(capture);
@@ -957,6 +959,7 @@ namespace AntigravitySwitcher
             ProfileItem active = null;
             foreach (ProfileItem p in _config.Profiles)
             {
+                if (p == null) continue;
                 if (!string.IsNullOrWhiteSpace(p.AccountEmail)) signedIn++;
                 if (string.Equals(p.Id, _config.ActiveProfileId, StringComparison.OrdinalIgnoreCase)) active = p;
             }
@@ -1092,6 +1095,7 @@ namespace AntigravitySwitcher
 
             foreach (ProfileItem p in _config.Profiles)
             {
+                if (p == null) continue;
                 ProfileItem capture = p;
                 bool isActive = string.Equals(p.Id, _config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
                 string label = !string.IsNullOrWhiteSpace(p.AccountEmail) && _config.PrivacyMode
@@ -1208,13 +1212,57 @@ namespace AntigravitySwitcher
             SwitchToProfileAsync(p.Id, false);
         }
 
+        private void AddSyncingId(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            lock (_syncingIdsLock) { _syncingIds.Add(id); }
+        }
+
+        private void RemoveSyncingId(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return;
+            lock (_syncingIdsLock) { _syncingIds.Remove(id); }
+        }
+
+        private bool IsSyncingId(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+            lock (_syncingIdsLock) { return _syncingIds.Contains(id); }
+        }
+
+        private bool HasAnySyncing()
+        {
+            lock (_syncingIdsLock) { return _syncingIds.Count > 0; }
+        }
+
+        private void UpdateSyncButtonEnabled()
+        {
+            _btnSync.Enabled = !_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing();
+        }
+
         private void SwitchToProfileAsync(string profileId, bool fromTray)
         {
             if (_isSwitchRunning || string.IsNullOrWhiteSpace(profileId)) return;
+            if (_isSyncAllRunning || HasAnySyncing())
+            {
+                string busyMsg = I18n.T(
+                    "به‌روزرسانی سهمیه هم‌اکنون در حال انجام است. لطفاً پس از پایان آن دوباره برای سوییچ تلاش کنید.",
+                    "A quota sync is currently in progress. Please try switching again after it finishes."
+                );
+                if (fromTray)
+                {
+                    _trayIcon.ShowBalloonTip(3500, "Antigravity Switcher", busyMsg, ToolTipIcon.Info);
+                }
+                else
+                {
+                    ModernDialog.ShowInfo(this, Text, busyMsg, ModernDialogKind.Info);
+                }
+                return;
+            }
             ReloadConfigIfChangedOnDisk(false);
             SwitcherConfig snapshot = _store.TryReloadExisting() ?? _config;
             _isSwitchRunning = true;
-            _btnSync.Enabled = false;
+            UpdateSyncButtonEnabled();
 
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -1231,14 +1279,16 @@ namespace AntigravitySwitcher
                             {
                                 Invoke(new Action(() =>
                                 {
-                                    result = ModernDialog.ShowConfirm(this, title, message, kind, okText, cancelText, danger);
+                                    IWin32Window dlgOwner = Visible ? (IWin32Window)this : null;
+                                    result = ModernDialog.ShowConfirm(dlgOwner, title, message, kind, okText, cancelText, danger);
                                 }));
                             }
                             catch { }
                             return result;
                         };
 
-                    ok = Program.PerformSwitch(_store, snapshot, profileId, fromTray, out error, this, fromTray ? null : uiConfirm);
+                    // Always confirm closing a running Antigravity instance, including when triggered from System Tray
+                    ok = Program.PerformSwitch(_store, snapshot, profileId, false, out error, this, uiConfirm, false);
                 }
                 catch (Exception ex)
                 {
@@ -1254,7 +1304,7 @@ namespace AntigravitySwitcher
                             BeginInvoke(new Action(() =>
                             {
                                 _isSwitchRunning = false;
-                                _btnSync.Enabled = !_isSyncAllRunning;
+                                UpdateSyncButtonEnabled();
                                 ReloadConfigIfChangedOnDisk(false);
                                 if (!ok && !string.IsNullOrEmpty(error))
                                 {
@@ -1285,13 +1335,14 @@ namespace AntigravitySwitcher
 
         private void SyncSingleProfileAsync(ProfileItem profile)
         {
-            if (profile == null || _isSwitchRunning || _isSyncAllRunning || _syncingIds.Contains(profile.Id)) return;
+            if (profile == null || _isSwitchRunning || _isSyncAllRunning || IsSyncingId(profile.Id)) return;
             ReloadConfigIfChangedOnDisk(false);
 
             string targetId = profile.Id;
             string activeIdSnapshot = _config.ActiveProfileId;
 
-            _syncingIds.Add(targetId);
+            AddSyncingId(targetId);
+            UpdateSyncButtonEnabled();
             SetCardSyncingState(targetId, true);
 
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
@@ -1301,6 +1352,15 @@ namespace AntigravitySwitcher
                 try
                 {
                     snap = QuotaService.FetchQuotaForProfile(_store, activeIdSnapshot, targetId, out err);
+                    if (snap != null)
+                    {
+                        string mergeErr;
+                        if (!Program.MergeQuotaSnapshot(_store, targetId, snap, out mergeErr))
+                        {
+                            err = mergeErr;
+                            snap = null;
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1315,16 +1375,11 @@ namespace AntigravitySwitcher
                         {
                             BeginInvoke(new Action(() =>
                             {
-                                _syncingIds.Remove(targetId);
+                                RemoveSyncingId(targetId);
+                                UpdateSyncButtonEnabled();
                                 if (snap != null)
                                 {
                                     ReloadConfigIfChangedOnDisk(false);
-                                    ProfileItem latestTarget = _store.FindById(_config, targetId);
-                                    if (latestTarget != null)
-                                    {
-                                        latestTarget.Quota = snap;
-                                        SaveConfigAndTrack(true);
-                                    }
                                     RefreshProfilesUi(true);
                                 }
                                 else
@@ -1339,8 +1394,12 @@ namespace AntigravitySwitcher
                         }
                         catch
                         {
-                            _syncingIds.Remove(targetId);
+                            RemoveSyncingId(targetId);
                         }
+                    }
+                    else
+                    {
+                        RemoveSyncingId(targetId);
                     }
                 }
             });
@@ -1348,7 +1407,7 @@ namespace AntigravitySwitcher
 
         private void SyncAllProfilesAsync()
         {
-            if (_isSwitchRunning || _isSyncAllRunning) return;
+            if (_isSwitchRunning || _isSyncAllRunning || HasAnySyncing()) return;
             ReloadConfigIfChangedOnDisk(false);
 
             string activeIdSnapshot = _config.ActiveProfileId;
@@ -1356,6 +1415,7 @@ namespace AntigravitySwitcher
             var targets = new List<KeyValuePair<string, string>>();
             foreach (ProfileItem p in _config.Profiles)
             {
+                if (p == null) continue;
                 string safeName = privacySnapshot && !string.IsNullOrWhiteSpace(p.AccountEmail)
                     ? Theme.MaskEmail(p.AccountEmail)
                     : p.DisplayName;
@@ -1364,7 +1424,7 @@ namespace AntigravitySwitcher
             if (targets.Count == 0) return;
 
             _isSyncAllRunning = true;
-            _btnSync.Enabled = false;
+            UpdateSyncButtonEnabled();
             _btnSync.Text = I18n.T("در حال به‌روزرسانی…", "Syncing…");
 
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
@@ -1383,7 +1443,7 @@ namespace AntigravitySwitcher
                         {
                             BeginInvoke(new Action(() =>
                             {
-                                _syncingIds.Add(targetId);
+                                AddSyncingId(targetId);
                                 SetCardSyncingState(targetId, true);
                             }));
                         }
@@ -1394,6 +1454,15 @@ namespace AntigravitySwitcher
                         try
                         {
                             snap = QuotaService.FetchQuotaForProfile(_store, activeIdSnapshot, targetId, out err);
+                            if (snap != null)
+                            {
+                                string mergeErr;
+                                if (!Program.MergeQuotaSnapshot(_store, targetId, snap, out mergeErr))
+                                {
+                                    err = mergeErr;
+                                    snap = null;
+                                }
+                            }
                         }
                         catch (Exception ex)
                         {
@@ -1418,24 +1487,22 @@ namespace AntigravitySwitcher
                             {
                                 BeginInvoke(new Action(() =>
                                 {
-                                    _syncingIds.Remove(targetId);
+                                    RemoveSyncingId(targetId);
                                     if (succeeded)
                                     {
                                         ReloadConfigIfChangedOnDisk(false);
-                                        ProfileItem latestTarget = _store.FindById(_config, targetId);
-                                        if (latestTarget != null)
-                                        {
-                                            latestTarget.Quota = snap;
-                                            SaveConfigAndTrack(true);
-                                        }
                                     }
                                     RefreshProfilesUi(true);
                                 }));
                             }
                             catch
                             {
-                                _syncingIds.Remove(targetId);
+                                RemoveSyncingId(targetId);
                             }
+                        }
+                        else
+                        {
+                            RemoveSyncingId(targetId);
                         }
                     }
                 }
@@ -1453,7 +1520,7 @@ namespace AntigravitySwitcher
                             BeginInvoke(new Action(() =>
                             {
                                 _isSyncAllRunning = false;
-                                _btnSync.Enabled = !_isSwitchRunning;
+                                UpdateSyncButtonEnabled();
                                 _btnSync.Text = I18n.T("همگام‌سازی همه", "Sync All");
                                 RefreshProfilesUi(true);
 

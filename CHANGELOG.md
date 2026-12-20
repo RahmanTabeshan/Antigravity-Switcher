@@ -3,6 +3,33 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.17.0] - 2026-12-21
+
+### Fixed
+- **رفع بازنویسی تنظیمات با نسخهٔ کهنه در CLI و GUI (`Program.MergeQuotaSnapshot`):**
+  - `--sync-quota`، `--sync-all` و همگام‌سازی‌های GUI اکنون سهمیه را داخل `switcher.agylock` با reload مجدد `profiles.json` فقط روی فیلد `Quota` ادغام می‌کنند تا تغییرات هم‌زمان `ActiveProfileId`، زبان یا تم هیچ‌گاه بازنویسی نشوند.
+- **ایمن‌سازی `QuotaSwap` با ژورنال بازیابی رمزگذاری‌شده و Rollback واقعی:**
+  - پیش از دست‌زدن به Credential Manager زنده، وضعیت فعلی (حتی اگر خالی باشد) با DPAPI در `quotaswap.pending.dpapi` ذخیره می‌شود و در اجرای بعدی به‌صورت خودکار بازیابی می‌گردد.
+  - پرچم `attemptSwap` پیش از `ApplyLiveCredentials(targetCreds)` ست می‌شود تا شکست‌های جزئی نیز به نشست قبلی بازگردانده شوند.
+  - شکست بازیابی در `finally` یک بار retry می‌شود؛ در صورت شکست مجدد، ژورنال بازیابی نگه داشته شده و پیام خطای صادقانه نمایش داده می‌شود.
+- **قفل‌گذاری و مسدودسازی دوطرفه در `QuotaService` و `MainForm`:**
+  - `FetchQuotaForProfile` حتی برای اکانت فعال نیز `switcher.agylock` را می‌گیرد و `ActiveProfileId` معتبر را از دیسک می‌خواند.
+  - `SwitchToProfileAsync` هنگام اجرای sync تکی یا جمعی، و `SyncAllProfilesAsync` هنگام اجرای sync تکی مسدود می‌شوند و دسترسی به `_syncingIds` با قفل (`_syncingIdsLock`) thread-safe شده است.
+- **محافظت cross-process از ایمیل پروفایل `default`:**
+  - نشانگر زمان تغییر `app_storage.json` اکنون علاوه بر حافظه، روی دیسک (`quotaswap.marker`) ذخیره می‌شود و همراه با `quotaswap.pending.dpapi` بین CLI و GUI همگام است.
+- **سخت‌سازی پلاگین MCP (`plugin/mcp_server.js`):**
+  - محاسبهٔ پویای timeout در `runSyncAll` متناسب با تعداد اکانت‌ها (۶۰ تا ۳۰۰ ثانیه) و پیام خطای شفاف‌تر.
+  - افزودن دستور `--set-language <fa|en>` به CLI و واگذاری تغییر زبان پلاگین به آن؛ در مسیر fallback نیز نتیجهٔ `waitForSwitcherLockIfPresent` بررسی شده و `profiles.json.bak` به‌روزرسانی می‌شود.
+  - فیلتر کردن ورودی‌های `null` در `Profiles` و افزودن `--from-plugin` به `switch_account` / `app_switch_account` تا حتی در صورت بسته بودن Antigravity نیز دیالوگ تأیید نمایش داده شود.
+- **سایر اصلاحات ایمنی و کیفیت:**
+  - حذف ورودی‌های `null`، یکتاسازی شناسه‌های تکراری و اعتبارسنجی `ActiveProfileId` در `ProfileStore.Normalize` و افزودن بررسی `null` در `FindById` و `FormatDetailedReport`.
+  - نمایش دیالوگ تأیید «Safe Restart» هنگام سوییچ از System Tray (حتی وقتی پنجره مخفی است).
+  - جداسازی مسیر لاگ تست‌ها (`Program.LogDirectoryOverride`) تا اجرای تست‌ها `switch.log` واقعی را آلوده نکند.
+  - یکسان‌سازی تاریخ‌های `switch.log` و فایل‌های `.corrupt.*` با UTC میلادی (`CultureInfo.InvariantCulture`) و هماهنگ‌سازی `switch.log.lock` بین C# و پلاگین.
+  - پیام بومی‌شدهٔ روشن‌تر برای timeout (`-2`) و خطای `Eligibility check failed` در `QuotaService.cs` و جلوگیری از انتظار نامحدود روی `outTask`/`errTask`.
+  - دقیق‌سازی عبارت امنیتی در `README.md` و مستندسازی رفتار `QuotaSwap` و sign-out.
+  - افزودن ۹ تست رگرسیون جدید در `tests/CoreTests.cs` و تست‌های `null` و `.bak` در `tests/RunTests.ps1`.
+
 ## [1.16.2] - 2026-12-21
 
 ### Fixed

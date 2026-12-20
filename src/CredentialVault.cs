@@ -89,12 +89,30 @@ namespace AntigravitySwitcher
             }
         }
 
+        /// <summary>
+        /// Saves a non-empty credential list atomically to credentials.dpapi (+ .bak).
+        /// Intentionally ignores empty lists so a transient empty CredMan read cannot
+        /// silently wipe an existing saved account session.
+        /// </summary>
         public static void SaveVaultAtomic(string profileDir, List<CredentialEntry> entries)
         {
             if (entries == null || entries.Count == 0) return;
             Directory.CreateDirectory(profileDir);
+            SaveSnapshotFileAtomic(GetVaultFilePath(profileDir), entries, GetVaultBackupPath(profileDir));
+        }
 
-            byte[] plaintext = SerializeEntries(entries);
+        /// <summary>
+        /// Writes a DPAPI-encrypted credential snapshot file atomically.
+        /// Unlike SaveVaultAtomic, allows empty lists (used by the QuotaSwap recovery journal
+        /// to accurately record an empty live Credential Manager state).
+        /// </summary>
+        internal static void SaveSnapshotFileAtomic(string filePath, List<CredentialEntry> entries, string backupPath = null)
+        {
+            string dir = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            List<CredentialEntry> safeEntries = entries ?? new List<CredentialEntry>();
+            byte[] plaintext = SerializeEntries(safeEntries);
             byte[] encrypted;
             try
             {
@@ -105,9 +123,7 @@ namespace AntigravitySwitcher
                 Array.Clear(plaintext, 0, plaintext.Length);
             }
 
-            string vaultPath = GetVaultFilePath(profileDir);
-            string backupPath = GetVaultBackupPath(profileDir);
-            string tempPath = vaultPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            string tempPath = filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
             try
             {
@@ -117,14 +133,17 @@ namespace AntigravitySwitcher
                     fs.Flush(true);
                 }
 
-                if (File.Exists(vaultPath))
+                if (File.Exists(filePath))
                 {
-                    File.Replace(tempPath, vaultPath, backupPath, true);
+                    File.Replace(tempPath, filePath, backupPath, true);
                 }
                 else
                 {
-                    File.Move(tempPath, vaultPath);
-                    File.Copy(vaultPath, backupPath, true);
+                    File.Move(tempPath, filePath);
+                    if (!string.IsNullOrEmpty(backupPath))
+                    {
+                        File.Copy(filePath, backupPath, true);
+                    }
                 }
             }
             catch
@@ -136,6 +155,11 @@ namespace AntigravitySwitcher
             {
                 Array.Clear(encrypted, 0, encrypted.Length);
             }
+        }
+
+        internal static List<CredentialEntry> LoadSnapshotFile(string filePath)
+        {
+            return ReadAndDecryptVault(filePath);
         }
 
         /// <summary>

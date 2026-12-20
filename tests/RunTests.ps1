@@ -199,11 +199,22 @@ function call(id, method, params) {
   const setFa = await call(6, 'tools/call', { name: 'app_set_language', arguments: { language: 'fa' } });
   assert.strictEqual(setFa.result.isError, false);
   assert.strictEqual(setFa.result.structuredContent.language, 'fa');
+  assert(fs.existsSync(profilesPath + '.bak'), 'app_set_language fallback must keep profiles.json.bak updated');
 
   currentStep = 'app_set_language_en';
   const setEn = await call(7, 'tools/call', { name: 'app_set_language', arguments: { language: 'en' } });
   assert.strictEqual(setEn.result.isError, false);
   assert.strictEqual(setEn.result.structuredContent.language, 'en');
+
+  // Verify null entries inside Profiles do not crash list_accounts
+  currentStep = 'null_profile_entry';
+  const nullCfg = JSON.parse(fs.readFileSync(profilesPath, 'utf8'));
+  nullCfg.Profiles.unshift(null);
+  fs.writeFileSync(profilesPath, JSON.stringify(nullCfg), 'utf8');
+  const listNullSafe = await call(13, 'tools/call', { name: 'list_accounts', arguments: {} });
+  assert.strictEqual(listNullSafe.result.structuredContent.accounts.length, 1, 'Null entry in Profiles must be filtered safely');
+  nullCfg.Profiles.shift();
+  fs.writeFileSync(profilesPath, JSON.stringify(nullCfg), 'utf8');
 
   // Verify PrivacyMode masks emails in plugin summary
   currentStep = 'privacy_mode';

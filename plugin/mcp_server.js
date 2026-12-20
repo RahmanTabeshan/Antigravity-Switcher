@@ -7,7 +7,7 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 
 const APP_URI = 'ui://account-switcher/launcher.html';
-const SERVER_INFO = { name: 'account-switcher', version: '1.16.2' };
+const SERVER_INFO = { name: 'account-switcher', version: '1.17.0' };
 const PROTOCOL_VERSION = '2025-03-26';
 const MAX_LOG_BYTES = 256 * 1024;
 
@@ -91,7 +91,9 @@ function readAccountsSummary() {
     const profiles = Array.isArray(raw.Profiles) ? raw.Profiles : [];
 
     // Return ONLY non-secret display fields & quota summary
-    base.accounts = profiles.map((item) => {
+    base.accounts = profiles
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => {
       const hasEmail = Boolean(item.AccountEmail && String(item.AccountEmail).trim());
       const rawEmail = hasEmail ? String(item.AccountEmail).trim() : '';
       const displayName = hasEmail
@@ -271,6 +273,9 @@ function runSyncAll() {
       resolve(result);
     };
 
+    const accountCount = Math.max(1, readAccountsSummary().accounts.length);
+    const timeoutMs = Math.max(60000, Math.min(300000, accountCount * 35000 + 15000));
+
     const timer = setTimeout(() => {
       try {
         if (process.platform === 'win32' && child.pid) {
@@ -280,8 +285,8 @@ function runSyncAll() {
           child.kill();
         }
       } catch {}
-      finish({ ok: false, error: 'Sync timed out', summary: readAccountsSummary() });
-    }, 60000);
+      finish({ ok: false, error: 'Sync timed out. Any interrupted swap will recover automatically on the next run.', summary: readAccountsSummary() });
+    }, timeoutMs);
 
     child.on('close', (code) => {
       const summary = readAccountsSummary();
@@ -325,22 +330,84 @@ async function waitForSwitcherLockIfPresent(lockPath, maxWaitMs) {
   return false;
 }
 
+function runSetLanguageCli(exe, lang) {
+  return new Promise((resolve) => {
+    const child = spawn(exe, ['--set-language', lang], {
+      cwd: path.dirname(exe),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let out = '';
+    let errBuf = '';
+    if (child.stdout) child.stdout.on('data', (d) => { out += d.toString('utf8'); });
+    if (child.stderr) child.stderr.on('data', (d) => { errBuf += d.toString('utf8'); });
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      finish({ ok: false, error: 'Timed out updating language.' });
+    }, 10000);
+    child.on('close', (code) => {
+      if (code === 0) {
+        finish({ ok: true });
+      } else {
+        const msg = out.trim().replace(/^ERROR:\s*/, '') || errBuf.trim() || `Exit code ${code}`;
+        finish({ ok: false, error: msg });
+      }
+    });
+    child.on('error', (err) => finish({ ok: false, error: String(err && err.message || err) }));
+  });
+}
+
 async function updateLanguageSetting(lang) {
   const normalized = String(lang || '').toLowerCase() === 'fa' ? 'fa' : 'en';
+  const exe = getSwitcherExe();
+  if (exe) {
+    const cliRes = await runSetLanguageCli(exe, normalized);
+    return {
+      ok: cliRes.ok,
+      error: cliRes.error,
+      summary: readAccountsSummary(),
+    };
+  }
+
   const p = getProfilesJsonPath();
   if (!fs.existsSync(p)) {
     return { ok: false, error: 'profiles.json not found.', summary: readAccountsSummary() };
   }
   const lockPath = path.join(path.dirname(p), 'switcher.agylock');
+  const backupPath = p + '.bak';
   const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
   try {
-    await waitForSwitcherLockIfPresent(lockPath, 1200);
-    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const lockFreeBeforeRead = await waitForSwitcherLockIfPresent(lockPath, 5000);
+    if (!lockFreeBeforeRead) {
+      return {
+        ok: false,
+        error: 'Another switch or sync operation is currently in progress. Please try again shortly.',
+        summary: readAccountsSummary(),
+      };
+    }
+
+    const originalText = fs.readFileSync(p, 'utf8');
+    const raw = JSON.parse(originalText);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new Error('Invalid profiles.json structure.');
     }
     raw.Language = normalized;
     fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), 'utf8');
+
+    const lockFreeBeforeSwap = await waitForSwitcherLockIfPresent(lockPath, 1000);
+    if (!lockFreeBeforeSwap) {
+      throw new Error('Another switch or sync operation is currently in progress. Please try again shortly.');
+    }
+
+    // Keep profiles.json.bak synchronized with the validated previous snapshot
+    try { fs.writeFileSync(backupPath, originalText, 'utf8'); } catch {}
 
     let lastErr = null;
     for (let attempt = 1; attempt <= 6; attempt++) {
@@ -822,7 +889,7 @@ async function handleRequest(req) {
         if (!isValidProfileId(targetId)) {
           throw new Error('Invalid profile id.');
         }
-        await spawnOutsideJob(['--switch', targetId]);
+        await spawnOutsideJob(['--switch', targetId, '--from-plugin']);
         send({
           jsonrpc: '2.0',
           id,
