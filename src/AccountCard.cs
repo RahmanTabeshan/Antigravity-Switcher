@@ -13,6 +13,7 @@ namespace AntigravitySwitcher
         private readonly bool _privacyMode;
         private bool _hover;
         private bool _isSyncing;
+        private bool _syncEnabled = true;
         private int _hoverZone; // 0=none, 1=primaryBtn, 2=moreBtn, 3=modelsPill, 4=refreshBtn
         private Rectangle _primaryBtnRect;
         private Rectangle _refreshBtnRect;
@@ -21,6 +22,7 @@ namespace AntigravitySwitcher
 
         public ProfileItem Profile { get { return _profile; } }
         public bool IsSyncing { get { return _isSyncing; } set { if (_isSyncing != value) { _isSyncing = value; Invalidate(); } } }
+        public bool SyncEnabled { get { return _syncEnabled; } set { if (_syncEnabled != value) { _syncEnabled = value; Invalidate(); } } }
 
         public event EventHandler SwitchRequested;
         public event EventHandler SyncRequested;
@@ -109,7 +111,7 @@ namespace AntigravitySwitcher
             {
                 if (_refreshBtnRect.Contains(e.Location))
                 {
-                    if (!_isSyncing && SyncRequested != null) SyncRequested(this, EventArgs.Empty);
+                    if (!_isSyncing && _syncEnabled && SyncRequested != null) SyncRequested(this, EventArgs.Empty);
                     return;
                 }
                 if (!_primaryBtnRect.IsEmpty && _primaryBtnRect.Contains(e.Location))
@@ -235,7 +237,7 @@ namespace AntigravitySwitcher
                 );
             }
 
-            DrawRefreshButton(g, _refreshBtnRect, _hoverZone == 4, _isSyncing);
+            DrawRefreshButton(g, _refreshBtnRect, _hoverZone == 4, _isSyncing, _syncEnabled);
 
             DrawActionButton(
                 g,
@@ -437,12 +439,18 @@ namespace AntigravitySwitcher
             }
         }
 
-        private static void DrawRefreshButton(Graphics g, Rectangle rect, bool isHovered, bool isSyncing)
+        private static void DrawRefreshButton(Graphics g, Rectangle rect, bool isHovered, bool isSyncing, bool isEnabled)
         {
             var rf = new RectangleF(rect.X, rect.Y, rect.Width, rect.Height);
-            Color fill = isSyncing ? Theme.VersionBadgeBg : (isHovered ? Theme.BgCardHover : Theme.BgSurface);
-            Color border = isSyncing ? Theme.AccentCyan : (isHovered ? Theme.BorderStrong : Theme.Border);
-            Color fg = isSyncing ? Theme.AccentCyan : (isHovered ? Theme.TextPrimary : Theme.TextSecondary);
+            bool hovered = isHovered && isEnabled && !isSyncing;
+            Color fill = isSyncing ? Theme.VersionBadgeBg : (hovered ? Theme.BgCardHover : Theme.BgSurface);
+            Color border = isSyncing ? Theme.AccentCyan : (hovered ? Theme.BorderStrong : Theme.Border);
+            Color fg = isSyncing ? Theme.AccentCyan : (hovered ? Theme.TextPrimary : Theme.TextSecondary);
+            if (!isSyncing && !isEnabled)
+            {
+                border = Theme.Border;
+                fg = Theme.TextMuted;
+            }
 
             using (GraphicsPath path = Theme.CreateRoundRect(rf, 8))
             {

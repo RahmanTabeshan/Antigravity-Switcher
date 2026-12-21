@@ -442,7 +442,12 @@ namespace AntigravitySwitcher
             {
                 if (_suppressAutoUpdateToggleEvent) return;
                 bool desired = _autoUpdateToggle.Checked;
-                MutateConfigLocked(cfg => { cfg.AutoCheckUpdates = desired; }, true);
+                if (!MutateConfigLocked(cfg => { cfg.AutoCheckUpdates = desired; }, true))
+                {
+                    _suppressAutoUpdateToggleEvent = true;
+                    try { _autoUpdateToggle.Checked = !desired; }
+                    finally { _suppressAutoUpdateToggleEvent = false; }
+                }
             };
 
             _lblAutoUpdate = new Label
@@ -463,7 +468,12 @@ namespace AntigravitySwitcher
             {
                 if (_suppressTrayToggleEvent) return;
                 bool desired = _trayToggle.Checked;
-                MutateConfigLocked(cfg => { cfg.CloseToTray = desired; }, true);
+                if (!MutateConfigLocked(cfg => { cfg.CloseToTray = desired; }, true))
+                {
+                    _suppressTrayToggleEvent = true;
+                    try { _trayToggle.Checked = !desired; }
+                    finally { _suppressTrayToggleEvent = false; }
+                }
             };
 
             _lblTray = new Label
@@ -514,7 +524,9 @@ namespace AntigravitySwitcher
                 bool emailChanged = false;
                 if (!_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing())
                 {
-                    emailChanged = _store.RefreshAccountEmailsLocked(ref _config, ProfileStore.GetDefaultAntigravityDataDir(), 200);
+                    // Non-blocking lock attempt (0 ms): never stall the UI thread if an external
+                    // CLI/plugin process holds the lock; the next tick retries.
+                    emailChanged = _store.RefreshAccountEmailsLocked(ref _config, ProfileStore.GetDefaultAntigravityDataDir(), 0);
                     if (emailChanged)
                     {
                         _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
@@ -802,7 +814,7 @@ namespace AntigravitySwitcher
         private void SetThemeMode(string mode)
         {
             string normalized = Theme.NormalizeMode(mode);
-            MutateConfigLocked(cfg => { cfg.ThemeMode = normalized; }, true);
+            if (!MutateConfigLocked(cfg => { cfg.ThemeMode = normalized; }, true)) return;
             Theme.ApplyMode(normalized);
             ApplyThemeAndLanguage();
         }
@@ -810,7 +822,7 @@ namespace AntigravitySwitcher
         private void SetLanguage(string lang)
         {
             string normalized = I18n.Normalize(lang);
-            MutateConfigLocked(cfg => { cfg.Language = normalized; }, true);
+            if (!MutateConfigLocked(cfg => { cfg.Language = normalized; }, true)) return;
             I18n.SetLanguage(normalized);
             ApplyThemeAndLanguage();
         }
@@ -840,11 +852,7 @@ namespace AntigravitySwitcher
                 );
 
                 _sectionLabel.ForeColor = Theme.TextSecondary;
-                _sectionHint.ForeColor = Theme.TextMuted;
-                _sectionHint.Text = I18n.T(
-                    "دابل‌کلیک برای سوییچ  •  راست‌کلیک یا «⋯» برای ابزارهای بیشتر",
-                    "Double-click to switch  •  Right-click or ⋯ for more options"
-                );
+                UpdateSectionHint();
 
                 // Theme Select Box
                 string mode = Theme.NormalizeMode(_config.ThemeMode);
@@ -949,7 +957,7 @@ namespace AntigravitySwitcher
         private void TogglePrivacyMode()
         {
             bool nextPrivacy = !_config.PrivacyMode;
-            MutateConfigLocked(cfg => { cfg.PrivacyMode = nextPrivacy; }, true);
+            if (!MutateConfigLocked(cfg => { cfg.PrivacyMode = nextPrivacy; }, true)) return;
 
             _btnPrivacy.Text = _config.PrivacyMode ? I18n.T("نمایش ایمیل", "Show Emails") : I18n.T("مخفی‌سازی", "Hide Emails");
             _btnPrivacy.AccessibleName = _btnPrivacy.Text;
@@ -1160,7 +1168,7 @@ namespace AntigravitySwitcher
         {
             if (!_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing())
             {
-                if (_store.RefreshAccountEmailsLocked(ref _config, ProfileStore.GetDefaultAntigravityDataDir(), 200))
+                if (_store.RefreshAccountEmailsLocked(ref _config, ProfileStore.GetDefaultAntigravityDataDir(), 0))
                 {
                     _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
                 }
@@ -1195,9 +1203,11 @@ namespace AntigravitySwitcher
                 {
                     ProfileItem capture = p;
                     bool isActive = string.Equals(p.Id, _config.ActiveProfileId, StringComparison.OrdinalIgnoreCase);
+                    bool syncBusy = _isSwitchRunning || _isSyncAllRunning || HasAnySyncing();
                     var card = new AccountCard(p, isActive, _config.PrivacyMode)
                     {
-                        IsSyncing = IsSyncingId(p.Id)
+                        IsSyncing = IsSyncingId(p.Id),
+                        SyncEnabled = !syncBusy
                     };
                     card.SwitchRequested += (s, e) => SwitchToProfile(capture);
                     card.SyncRequested += (s, e) => SyncSingleProfileAsync(capture);
@@ -1520,9 +1530,35 @@ namespace AntigravitySwitcher
             lock (_syncingIdsLock) { return _syncingIds.Count > 0; }
         }
 
+        private void UpdateSectionHint()
+        {
+            if (_sectionHint == null) return;
+            bool syncing = _isSyncAllRunning || HasAnySyncing();
+            if (syncing)
+            {
+                _sectionHint.Font = Theme.CreateFont(8.1f, FontStyle.Bold);
+                _sectionHint.ForeColor = Theme.AccentAmber;
+                _sectionHint.Text = I18n.T(
+                    "⚠ در حال همگام‌سازی سهمیه… لطفاً تا پایان کار با Antigravity کار نکنید.",
+                    "⚠ Syncing quota… Please do not interact with Antigravity until finished."
+                );
+            }
+            else
+            {
+                _sectionHint.Font = Theme.CreateFont(8f, FontStyle.Regular);
+                _sectionHint.ForeColor = Theme.TextMuted;
+                _sectionHint.Text = I18n.T(
+                    "دابل‌کلیک برای سوییچ  •  راست‌کلیک یا «⋯» برای ابزارهای بیشتر",
+                    "Double-click to switch  •  Right-click or ⋯ for more options"
+                );
+            }
+        }
+
         private void UpdateSyncButtonEnabled()
         {
             _btnSync.Enabled = !_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing();
+            UpdateSectionHint();
+            UpdateCardsSyncAvailability();
         }
 
         private void SwitchToProfileAsync(string profileId, bool fromTray)
@@ -1548,6 +1584,7 @@ namespace AntigravitySwitcher
             SwitcherConfig snapshot = _store.TryReloadExisting() ?? _config;
             _isSwitchRunning = true;
             UpdateSyncButtonEnabled();
+            UpdateCardsSyncAvailability();
 
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -1620,7 +1657,7 @@ namespace AntigravitySwitcher
 
         private void SyncSingleProfileAsync(ProfileItem profile)
         {
-            if (profile == null || _isSwitchRunning || _isSyncAllRunning || IsSyncingId(profile.Id)) return;
+            if (profile == null || _isSwitchRunning || _isSyncAllRunning || HasAnySyncing()) return;
             ReloadConfigIfChangedOnDisk(false);
 
             string targetId = profile.Id;
@@ -1629,6 +1666,7 @@ namespace AntigravitySwitcher
             AddSyncingId(targetId);
             UpdateSyncButtonEnabled();
             SetCardSyncingState(targetId, true);
+            UpdateCardsSyncAvailability();
 
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -1662,6 +1700,7 @@ namespace AntigravitySwitcher
                             {
                                 RemoveSyncingId(targetId);
                                 UpdateSyncButtonEnabled();
+                                UpdateCardsSyncAvailability();
                                 if (snap != null)
                                 {
                                     ReloadConfigIfChangedOnDisk(false);
@@ -1670,6 +1709,7 @@ namespace AntigravitySwitcher
                                 else
                                 {
                                     SetCardSyncingState(targetId, false);
+                                    UpdateCardsSyncAvailability();
                                     if (!string.IsNullOrEmpty(err))
                                     {
                                         ModernDialog.ShowInfo(this, I18n.T("به‌روزرسانی سهمیه", "Refresh Quota"), err, ModernDialogKind.Warning);
@@ -1710,6 +1750,7 @@ namespace AntigravitySwitcher
 
             _isSyncAllRunning = true;
             UpdateSyncButtonEnabled();
+            UpdateCardsSyncAvailability();
             _btnSync.Text = I18n.T("در حال به‌روزرسانی…", "Syncing…");
 
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
@@ -1730,6 +1771,7 @@ namespace AntigravitySwitcher
                             {
                                 AddSyncingId(targetId);
                                 SetCardSyncingState(targetId, true);
+                                UpdateCardsSyncAvailability();
                             }));
                         }
                         catch { }
@@ -1773,6 +1815,7 @@ namespace AntigravitySwitcher
                                 BeginInvoke(new Action(() =>
                                 {
                                     RemoveSyncingId(targetId);
+                                    UpdateCardsSyncAvailability();
                                     if (succeeded)
                                     {
                                         ReloadConfigIfChangedOnDisk(false);
@@ -1806,6 +1849,7 @@ namespace AntigravitySwitcher
                             {
                                 _isSyncAllRunning = false;
                                 UpdateSyncButtonEnabled();
+                                UpdateCardsSyncAvailability();
                                 _btnSync.Text = I18n.T("همگام‌سازی همه", "Sync All");
                                 RefreshProfilesUi(true);
 
@@ -1847,6 +1891,16 @@ namespace AntigravitySwitcher
                 {
                     card.IsSyncing = syncing;
                 }
+            }
+        }
+
+        private void UpdateCardsSyncAvailability()
+        {
+            bool busy = _isSwitchRunning || _isSyncAllRunning || HasAnySyncing();
+            foreach (Control c in _cardsHost.Controls)
+            {
+                var card = c as AccountCard;
+                if (card != null) card.SyncEnabled = !busy;
             }
         }
 

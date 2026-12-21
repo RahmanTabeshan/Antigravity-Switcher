@@ -353,8 +353,10 @@ namespace AntigravitySwitcher
 
         /// <summary>
         /// Safely refreshes quota &amp; available models for a specific profile (active or inactive).
-        /// For inactive profiles, temporarily swaps ONLY the two Antigravity Credential Manager entries
-        /// under switcher.agylock and ALWAYS restores the active profile's live credentials in finally.
+        /// Method A: official agy.exe CLI (active directly, inactive via QuotaSwap).
+        /// If method A fails, falls back to method B (local language_server RPC) — for the active
+        /// profile against the running instance, for inactive profiles via a temporary isolated
+        /// language_server started with the target profile's stored unified credential.
         /// Never logs, prints, or stores any token or secret.
         /// </summary>
         public static QuotaSnapshot FetchQuotaForProfile(
@@ -375,12 +377,89 @@ namespace AntigravitySwitcher
             out string errorMessage)
         {
             errorMessage = null;
-            if (string.IsNullOrWhiteSpace(targetId))
+            if (store == null || string.IsNullOrWhiteSpace(targetId))
             {
                 errorMessage = I18n.T("پروفایل انتخاب‌شده نامعتبر است.", "Invalid profile.");
                 return null;
             }
 
+            // Method A: official agy.exe CLI (with QuotaSwap for inactive profiles)
+            string methodAError;
+            QuotaSnapshot snap = FetchQuotaForProfileViaAgy(store, activeProfileId, targetId, out methodAError);
+            if (snap != null)
+            {
+                errorMessage = null;
+                return snap;
+            }
+
+            // Method A failed -> Method B: local language_server RPC fallback
+            Program.LogStep("QuotaSync methodA failed target=" + targetId + "; trying language_server fallback");
+            string fallbackError = null;
+            QuotaSnapshot fallback = null;
+            try
+            {
+                fallback = LanguageServerQuota.TryFetchFallback(store, targetId, out fallbackError);
+            }
+            catch (Exception ex)
+            {
+                fallback = null;
+                fallbackError = ex.Message;
+            }
+
+            if (fallback != null)
+            {
+                PreserveAvailableModels(store, targetId, fallback);
+                errorMessage = null;
+                return fallback;
+            }
+
+            string primary = string.IsNullOrWhiteSpace(methodAError)
+                ? I18n.T("خواندن سهمیه ناموفق بود.", "Failed to read quota.")
+                : methodAError;
+            if (!string.IsNullOrWhiteSpace(fallbackError))
+            {
+                errorMessage = primary + "\n" + I18n.T(
+                    "روش جایگزین (language_server) هم ناموفق بود: ",
+                    "Fallback method (language_server) also failed: "
+                ) + fallbackError;
+            }
+            else
+            {
+                errorMessage = primary;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Method B returns only quota groups (no model list). Keep the previously cached
+        /// available models for the profile so the model count/chips do not disappear.
+        /// </summary>
+        internal static void PreserveAvailableModels(ProfileStore store, string targetId, QuotaSnapshot snap)
+        {
+            if (store == null || snap == null) return;
+            if (snap.AvailableModels == null) snap.AvailableModels = new List<string>();
+            if (snap.AvailableModels.Count > 0) return;
+            try
+            {
+                SwitcherConfig latest = store.TryReloadExisting();
+                ProfileItem p = store.FindById(latest, targetId);
+                if (p != null && p.Quota != null && p.Quota.AvailableModels != null && p.Quota.AvailableModels.Count > 0)
+                {
+                    snap.AvailableModels = new List<string>(p.Quota.AvailableModels);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static QuotaSnapshot FetchQuotaForProfileViaAgy(
+            ProfileStore store,
+            string activeProfileId,
+            string targetId,
+            out string errorMessage)
+        {
+            errorMessage = null;
             using (FileLockHandle lockHandle = ProcessGuard.AcquireLock(store.LockPath, 8000))
             {
                 if (lockHandle == null)

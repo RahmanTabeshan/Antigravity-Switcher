@@ -62,7 +62,14 @@ foreach ($f in @($setupExe, $portableExe)) {
     $checksumLines += "$hash  $name"
 }
 $sumsPath = Join-Path $releaseDir 'SHA256SUMS.txt'
-[System.IO.File]::WriteAllLines($sumsPath, $checksumLines, (New-Object System.Text.UTF8Encoding($false)))
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllLines($sumsPath, [string[]]$checksumLines, $utf8NoBom)
+
+# Verify the written checksum file (guards against zeroed/partial writes on some hosts)
+$writtenLines = [System.IO.File]::ReadAllLines($sumsPath, $utf8NoBom)
+if ($writtenLines.Count -ne $checksumLines.Count -or (($writtenLines -join "`n") -ne ($checksumLines -join "`n"))) {
+    throw "SHA256SUMS.txt verification failed after writing: content does not match computed hashes."
+}
 Get-Content -LiteralPath $sumsPath | ForEach-Object { Write-Host "  $_" }
 
 Write-Host "SUCCESS: Release artifacts ready in $releaseDir"

@@ -86,6 +86,7 @@ namespace AntigravitySwitcher
         public static RunningStatus CheckRunning(string knownAntigravityExePath)
         {
             var status = new RunningStatus();
+            HashSet<int> tempLsPids = LanguageServerQuota.LoadTempPids(ProfileStore.GetDefaultRootDir());
             string expectedInstallDir = "";
             if (!string.IsNullOrWhiteSpace(knownAntigravityExePath))
             {
@@ -146,6 +147,9 @@ namespace AntigravitySwitcher
                         }
                         if (belongsToAntigravity)
                         {
+                            // Temporary quota language_server processes belong to the fallback quota
+                            // method, not to a real Antigravity instance; never count or close them.
+                            if (tempLsPids.Contains(p.Id)) continue;
                             status.LanguageServerPids.Add(p.Id);
                             status.LanguageServerCount++;
                         }

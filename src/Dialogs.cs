@@ -885,10 +885,11 @@ namespace AntigravitySwitcher
         private readonly ModernButton _btnClose;
 
         private bool _isDownloading;
-        private bool _cancelRequested;
-        private bool _launchingUpdate;
+        private volatile bool _cancelRequested;
+        private volatile bool _launchingUpdate;
         private readonly bool _canAutoInstall;
         private int _progressPct;
+        private readonly object _tempDirLock = new object();
         private string _tempDir;
 
         public UpdateDialog(UpdateInfo info, Func<bool> canStartInstall, Action requestExitForUpdate)
@@ -1260,7 +1261,7 @@ namespace AntigravitySwitcher
                 try
                 {
                     tempDir = UpdateChecker.CreateTempUpdateDir();
-                    _tempDir = tempDir;
+                    lock (_tempDirLock) { _tempDir = tempDir; }
 
                     string sumsPath = Path.Combine(tempDir, "SHA256SUMS.txt");
                     if (!UpdateChecker.DownloadFileWithProgress(checksumsUrl, sumsPath, checksumsSize, null, () => _cancelRequested, out err))
@@ -1419,15 +1420,25 @@ namespace AntigravitySwitcher
 
         private void CleanupTempDir()
         {
-            string dir = _tempDir;
-            _tempDir = null;
-            if (string.IsNullOrEmpty(dir)) return;
-            try
+            string dir;
+            lock (_tempDirLock)
             {
-                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+                dir = _tempDir;
+                _tempDir = null;
             }
-            catch
+            if (string.IsNullOrEmpty(dir)) return;
+            for (int attempt = 0; attempt < 3; attempt++)
             {
+                try
+                {
+                    if (!Directory.Exists(dir)) return;
+                    Directory.Delete(dir, true);
+                    return;
+                }
+                catch
+                {
+                    System.Threading.Thread.Sleep(150);
+                }
             }
         }
 

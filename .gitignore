@@ -20,3 +20,6 @@ launcher-config.json
 Thumbs.db
 desktop.ini
 .vs/
+
+# Local assistant workspace data
+.workbuddy-ai/

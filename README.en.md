@@ -39,7 +39,7 @@
 | **DPAPI-Protected Credential Switching** | Atomically saves and restores `gemini:antigravity` & `gemini:antigravity-unified` in Windows Credential Manager encrypted with `DataProtectionScope.CurrentUser` |
 | **Shared Chats & Workspaces** | Each account uses an isolated `--user-data-dir` under `%LOCALAPPDATA%\AntigravitySwitcher\profiles\`, while `%USERPROFILE%\.gemini\` remains shared and untouched |
 | **Cross-Process Lock & Rollback** | Acquires `switcher.agylock`, verifies `Antigravity.exe` & `language_server.exe` exit completely, and rolls back automatically on launch failure |
-| **Quota & Base Models Sync** | Displays `5h` and `weekly` limits, reset countdowns, and base model names via `agy.exe` |
+| **Quota & Base Models Sync** | Displays `5h` and `weekly` limits, reset countdowns, and base model names via `agy.exe`; if `agy.exe` fails (e.g. eligibility/country error) it automatically falls back to the local `language_server` RPC |
 | **Per-Card & Sync-All Refresh** | Click `↻` on any card (even inactive ones without closing Antigravity) or **Sync All** at the bottom dock |
 | **One-Click Add Account** | Creates a new isolated profile in one click and automatically picks up the Gmail address once you sign in inside Antigravity |
 | **Bilingual & Multi-Theme** | **English** (default) and **فارسی (RTL)** + **Dark / Light / System** themes |
@@ -87,9 +87,14 @@ Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravit
 </p>
 
 ### 3. Sync Quota & Available Models
-- Requires the official **`agy` CLI** (`%LOCALAPPDATA%\agy\bin\agy.exe`).
+- Primary source: the official **`agy` CLI** (`%LOCALAPPDATA%\agy\bin\agy.exe`).
 - Click **`↻`** on any card to refresh just that account, or **Sync All** in the bottom dock.
 - Click the model count chip (e.g., **`2 models`**) to open the detailed quota and models modal.
+- **Automatic fallback:** if `agy.exe` fails (e.g. `Eligibility check failed` / unsupported country), the same quota is read from the local `language_server` RPC (`RetrieveUserQuotaSummary` with `forceRefresh`):
+  - Active profile: queried from the running `language_server` when Antigravity is running with that same profile (no closing or credential swap). If Antigravity is closed or running with a different profile, an isolated temporary `language_server` is started with the active account's live credentials (no swap when nothing else is running; the active profile's saved vault is swapped in temporarily and restored when another profile is running).
+  - Running Antigravity with another profile directory but the same account: if Antigravity runs on a different data directory (e.g. started from the Start menu on the `default` profile) yet is signed in with the **same e-mail as the target account** (read from the non-secret `agy.onboarding.lastLoginUsername` key of that directory's `app_storage.json`), the live session belongs to the target account: quota is read directly from the running `language_server`, no vault is required, and the live session is saved into that profile's vault after success. For an inactive target signed in this way, the temporary `language_server` uses the live credentials directly (no swap).
+  - Inactive profile: the profile's saved session is briefly applied from the DPAPI vault and an isolated temporary `language_server` is started, queried, then killed and the active session is restored (using the same QuotaSwap recovery journal).
+  - The model list is preserved from the profile's previous cached snapshot in this mode.
 
 <p align="center">
   <img src="docs/screenshots/modal-quota-en.png" alt="Quota and Available Models Details" width="52%" />
@@ -185,8 +190,8 @@ powershell -ExecutionPolicy Bypass -File scripts/generate-icon.ps1
   No. Profiles live in `%LOCALAPPDATA%\AntigravitySwitcher\` and the plugin lives in `%USERPROFILE%\.gemini\config\plugins\account-switcher\`, both outside `%LOCALAPPDATA%\Programs\Antigravity\`.
 - **What if I move the portable `.exe` to a new folder?**
   Run it once from the new location and click **In Antigravity ✓** → **Update Shortcut** to update `launcher-config.json`.
-- **Why does quota sync use `agy.exe`?**
-  To avoid touching raw auth tokens directly, quota and available models are read strictly via the official read-only `agy.exe usage --json` and `agy.exe models` commands.
+- **Why does quota sync use `agy.exe`, and what is the fallback?**
+  The primary source is the official read-only `agy.exe usage --json` and `agy.exe models`. If `agy.exe` fails (for example an eligibility/country error), the app automatically falls back to the local `language_server` RPC (`RetrieveUserQuotaSummary`), the same source Antigravity itself uses to display quota — against the running instance when it uses the active profile, otherwise a temporary isolated `language_server` (with the live credentials for the active profile, or the profile's stored session swapped in from the DPAPI vault for other profiles). No token is ever logged, printed, or stored in plaintext.
 
 ---
 

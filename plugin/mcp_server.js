@@ -7,7 +7,7 @@ const { spawn } = require('child_process');
 const readline = require('readline');
 
 const APP_URI = 'ui://account-switcher/launcher.html';
-const SERVER_INFO = { name: 'account-switcher', version: '1.19.3' };
+const SERVER_INFO = { name: 'account-switcher', version: '1.21.1' };
 const PROTOCOL_VERSION = '2025-03-26';
 const MAX_LOG_BYTES = 256 * 1024;
 
@@ -286,7 +286,7 @@ function runSyncAll() {
     };
 
     const accountCount = Math.max(1, readAccountsSummary().accounts.length);
-    const timeoutMs = Math.max(60000, Math.min(300000, accountCount * 35000 + 15000));
+    const timeoutMs = Math.max(90000, Math.min(600000, accountCount * 80000 + 30000));
 
     const timer = setTimeout(() => {
       try {

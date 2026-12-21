@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using AntigravitySwitcher;
 
 namespace AntigravitySwitcherTests
@@ -53,6 +56,17 @@ namespace AntigravitySwitcherTests
                 Run("QuotaService.SwapPartialFailureRollsBack", delegate { TestQuotaSwapPartialFailureRollback(tempRoot); });
                 Run("QuotaService.SwapRestoreFailureKeepsJournal", delegate { TestQuotaSwapRestoreFailureKeepsJournal(tempRoot); });
                 Run("QuotaService.RecoveryPersistsDefaultMarker", delegate { TestRecoveryPersistsMarker(tempRoot); });
+                Run("LanguageServerQuota.ParseQuotaJson", TestLanguageServerQuotaJsonParse);
+                Run("LanguageServerQuota.UuidV4Scan", TestLanguageServerQuotaUuidScan);
+                Run("LanguageServerQuota.ExeDiscovery", delegate { TestLanguageServerExeDiscovery(tempRoot); });
+                Run("LanguageServerQuota.CsrfRetryOnUnauthorized", TestLanguageServerCsrfRetryOnUnauthorized);
+                Run("LanguageServerQuota.PrioritizedUuidScan", TestLanguageServerPrioritizedUuidScan);
+                Run("LanguageServerQuota.MainInstanceAndProfileMatch", delegate { TestLanguageServerProfileMatch(tempRoot); });
+                Run("LanguageServerQuota.TempPidRegistryAndCleanup", delegate { TestLanguageServerTempPidRegistry(tempRoot); });
+                Run("LanguageServerQuota.PortEnumerationAndLockedLog", delegate { TestLanguageServerPortEnumerationAndLockedLog(tempRoot); });
+                Run("LanguageServerQuota.SameAccountProfileMismatch", delegate { TestLanguageServerSameAccountMatch(tempRoot); });
+                Run("LanguageServerQuota.CappedReadAndConcurrentPidRegistry", delegate { TestLanguageServerCappedReadAndConcurrentPidRegistry(tempRoot); });
+                Run("QuotaService.PreserveAvailableModels", delegate { TestPreserveAvailableModels(tempRoot); });
                 Run("ProfileStore.MutateConfigLockedAndEmailSync", delegate { TestMutateConfigLocked(tempRoot); });
                 Run("Program.MergeQuotaMissingProfile", delegate { TestMergeQuotaMissingProfile(tempRoot); });
                 Run("UpdateChecker.CompareParseAndTrust", TestUpdateChecker);
@@ -256,6 +270,7 @@ namespace AntigravitySwitcherTests
             bool changed = store.RefreshAccountEmails(cfg, fakeDefaultDir);
             Assert(changed, "RefreshAccountEmails should report change");
             AssertEqual("demo.user@example.com", p.AccountEmail, "Should read Gmail display username");
+            AssertEqual("demo.user@example.com", p.Name, "Should also store Gmail as profile Name after login");
 
             // Invalid control characters must be ignored
             ProfileItem pBad = store.AddProfile(cfg, "Bad", "", "#EF4444");
@@ -314,6 +329,7 @@ namespace AntigravitySwitcherTests
             bool updated = store.RefreshAccountEmails(cfg, fakeDefaultDir);
             Assert(updated, "Fresh active default login should update email");
             AssertEqual("new.owner@example.com", def.AccountEmail, "Updated default email mismatch");
+            AssertEqual("new.owner@example.com", def.Name, "Updated default profile Name should match Gmail");
         }
 
         private static void TestNormalizeNullDupAndActive(string root)
@@ -1029,6 +1045,430 @@ namespace AntigravitySwitcherTests
             {
                 Assert(hex.StartsWith("#", StringComparison.Ordinal) && hex.Length == 7, "Invalid palette hex: " + hex);
             }
+        }
+
+        private static void TestLanguageServerQuotaJsonParse()
+        {
+            string json = "{\"response\":{\"groups\":[{\"displayName\":\"Gemini Models\",\"description\":\"Models within this group: Gemini Helium, Gemini Hydrogen\",\"buckets\":[{\"bucketId\":\"gemini-weekly\",\"displayName\":\"Weekly Limit Remaining\",\"window\":\"weekly\",\"remainingFraction\":0.84630364,\"resetTime\":\"2026-12-27T21:39:50Z\"},{\"bucketId\":\"gemini-5h\",\"displayName\":\"Five Hour Limit Remaining\",\"window\":\"5h\",\"remainingFraction\":0.41521466,\"resetTime\":\"2026-12-21T02:39:50Z\"}]}]}}";
+            QuotaSnapshot snap = LanguageServerQuota.ParseLanguageServerQuotaJson(json);
+            Assert(snap != null && snap.Groups.Count == 1, "Parsed snapshot must contain 1 group");
+            QuotaGroup g = snap.Groups[0];
+            AssertEqual("Gemini Models", g.Name, "Group displayName mismatch");
+            Assert(g.Buckets.Count == 2, "Group must contain 2 buckets");
+            AssertEqual("weekly", g.Buckets[0].Window, "Bucket window mismatch");
+            Assert(Math.Abs(g.Buckets[0].RemainingFraction - 0.84630364) < 1e-9, "Weekly remainingFraction mismatch");
+            AssertEqual("2026-12-27T21:39:50Z", g.Buckets[0].ResetTime, "Reset time mismatch");
+            AssertEqual("gemini-5h", g.Buckets[1].Id, "Bucket id mismatch");
+            Assert(Math.Abs(g.Buckets[1].RemainingFraction - 0.41521466) < 1e-9, "5h remainingFraction mismatch");
+
+            QuotaSnapshot flat = LanguageServerQuota.ParseLanguageServerQuotaJson("{\"groups\":[{\"displayName\":\"G\",\"buckets\":[{\"window\":\"5h\",\"remainingFraction\":0.5}]}]}");
+            Assert(flat != null && flat.Groups.Count == 1 && flat.Groups[0].Buckets.Count == 1, "Flat groups shape must parse");
+            AssertEqual("5h", flat.Groups[0].Buckets[0].Name, "Empty displayName must fall back to window");
+
+            Assert(LanguageServerQuota.ParseLanguageServerQuotaJson("not json") == null, "Invalid JSON must return null");
+            Assert(LanguageServerQuota.ParseLanguageServerQuotaJson("") == null, "Empty JSON must return null");
+            Assert(LanguageServerQuota.ParseLanguageServerQuotaJson("{\"response\":{}}") == null, "Missing groups must return null");
+            QuotaSnapshot empty = LanguageServerQuota.ParseLanguageServerQuotaJson("{\"response\":{\"groups\":[]}}");
+            Assert(empty != null && empty.Groups.Count == 0, "Empty groups must return empty snapshot");
+        }
+
+        private static void TestLanguageServerQuotaUuidScan()
+        {
+            byte[] buf = Encoding.ASCII.GetBytes(
+                "xx 123e4567-e89b-42d3-a456-426614174000 yy " +
+                "123e4567-e89b-12d3-a456-426614174000 " +
+                "123e4567-e89b-42d3-7456-426614174000 " +
+                "ABCDEF01-2345-4678-9ABC-DEF012345678 end"
+            );
+            List<string> u = LanguageServerQuota.ExtractUuidV4Candidates(buf);
+            Assert(u.Count == 2, "Expected 2 UUID v4 candidates, got " + u.Count);
+            AssertEqual("123e4567-e89b-42d3-a456-426614174000", u[0], "First UUID mismatch");
+            AssertEqual("abcdef01-2345-4678-9abc-def012345678", u[1], "Second UUID must be lowercased");
+            Assert(LanguageServerQuota.ExtractUuidV4Candidates(null).Count == 0, "Null buffer must return empty");
+            Assert(LanguageServerQuota.ExtractUuidV4Candidates(new byte[10]).Count == 0, "Short buffer must return empty");
+        }
+
+        private static void TestPreserveAvailableModels(string root)
+        {
+            string dir = NewSubDir(root, "quota-models-preserve");
+            var store = new ProfileStore(dir);
+            string warn;
+            SwitcherConfig cfg = store.Load(out warn);
+            ProfileItem p = store.AddProfile(cfg, "Work", "", "#10B981");
+            p.Quota = new QuotaSnapshot
+            {
+                UpdatedAt = DateTime.UtcNow.ToString("o"),
+                AvailableModels = new List<string> { "Gemini Helium", "Gemini Hydrogen" }
+            };
+            store.SaveAtomic(cfg);
+
+            var fresh = new QuotaSnapshot { UpdatedAt = DateTime.UtcNow.ToString("o") };
+            QuotaService.PreserveAvailableModels(store, p.Id, fresh);
+            Assert(fresh.AvailableModels.Count == 2 && fresh.AvailableModels[0] == "Gemini Helium", "Previous models must be preserved");
+
+            var withModels = new QuotaSnapshot { AvailableModels = new List<string> { "Gemini Helium", "Gemini Hydrogen", "Claude Sonnet" } };
+            QuotaService.PreserveAvailableModels(store, p.Id, withModels);
+            Assert(withModels.AvailableModels.Count == 3, "Existing models in fallback snapshot must not be overwritten");
+        }
+
+        private static void TestLanguageServerExeDiscovery(string root)
+        {
+            string fakeDir = NewSubDir(root, "ag-install");
+            string fakeExe = Path.Combine(fakeDir, "Antigravity.exe");
+            File.WriteAllText(fakeExe, "stub", Encoding.UTF8);
+            Assert(LanguageServerQuota.FindLanguageServerExe(fakeExe, false) == null, "Missing language_server.exe must return null");
+
+            string binDir = Path.Combine(Path.Combine(fakeDir, "resources"), "bin");
+            Directory.CreateDirectory(binDir);
+            string lsPath = Path.Combine(binDir, "language_server.exe");
+            File.WriteAllText(lsPath, "stub", Encoding.UTF8);
+            AssertEqual(Path.GetFullPath(lsPath), LanguageServerQuota.FindLanguageServerExe(fakeExe, false), "language_server.exe under resources/bin must be found");
+        }
+
+        private static void TestLanguageServerCsrfRetryOnUnauthorized()
+        {
+            const string expectedToken = "11111111-2222-4333-8444-555555555555";
+            const string okBody = "{\"response\":{\"groups\":[{\"displayName\":\"Gemini\",\"buckets\":[{\"window\":\"5h\",\"remainingFraction\":0.5}]}]}}";
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var stop = new ManualResetEvent(false);
+            int requestCount = 0;
+            var server = new Thread(delegate()
+            {
+                while (!stop.WaitOne(0))
+                {
+                    try
+                    {
+                        if (!listener.Pending())
+                        {
+                            Thread.Sleep(5);
+                            continue;
+                        }
+                        using (TcpClient client = listener.AcceptTcpClient())
+                        {
+                            Interlocked.Increment(ref requestCount);
+                            client.ReceiveTimeout = 3000;
+                            NetworkStream ns = client.GetStream();
+                            var sb = new StringBuilder();
+                            byte[] buf = new byte[4096];
+                            int headerEnd = -1;
+                            while (headerEnd < 0)
+                            {
+                                int n = ns.Read(buf, 0, buf.Length);
+                                if (n <= 0) break;
+                                sb.Append(Encoding.ASCII.GetString(buf, 0, n));
+                                headerEnd = sb.ToString().IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                            }
+                            string headers = sb.ToString();
+                            int cl = 0;
+                            string token = "";
+                            foreach (string line in headers.Split(new string[] { "\r\n" }, StringSplitOptions.None))
+                            {
+                                if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    int.TryParse(line.Substring("Content-Length:".Length).Trim(), out cl);
+                                }
+                                else if (line.StartsWith("x-codeium-csrf-token:", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    token = line.Substring("x-codeium-csrf-token:".Length).Trim();
+                                }
+                            }
+                            int bodyStart = headers.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4;
+                            int have = bodyStart > 3 && bodyStart <= headers.Length
+                                ? Encoding.ASCII.GetByteCount(headers.Substring(bodyStart))
+                                : 0;
+                            while (have < cl)
+                            {
+                                int n = ns.Read(buf, 0, buf.Length);
+                                if (n <= 0) break;
+                                have += n;
+                            }
+
+                            bool ok = string.Equals(token, expectedToken, StringComparison.Ordinal);
+                            byte[] respBody = Encoding.UTF8.GetBytes(ok ? okBody : "unauthorized\n");
+                            string statusLine = ok ? "HTTP/1.1 200 OK" : "HTTP/1.1 401 Unauthorized";
+                            string respHeaders = statusLine + "\r\nContent-Type: application/json\r\nContent-Length: " +
+                                respBody.Length.ToString() + "\r\nConnection: close\r\n\r\n";
+                            byte[] head = Encoding.ASCII.GetBytes(respHeaders);
+                            ns.Write(head, 0, head.Length);
+                            ns.Write(respBody, 0, respBody.Length);
+                            ns.Flush();
+                        }
+                    }
+                    catch
+                    {
+                        if (stop.WaitOne(0)) break;
+                    }
+                }
+            });
+            server.IsBackground = true;
+            server.Start();
+            try
+            {
+                var candidates = new List<string>
+                {
+                    "aaaaaaaa-1111-4222-8333-444444444444",
+                    "bbbbbbbb-1111-4222-8333-444444444444",
+                    expectedToken
+                };
+                QuotaSnapshot snap;
+                int usedPort;
+                string usedToken;
+                bool found = LanguageServerQuota.TryQueryPortsWithCandidates(
+                    new int[] { port }, candidates, 10, 10000, out snap, out usedPort, out usedToken);
+                Assert(found && snap != null && snap.Groups.Count == 1, "CSRF retry after 401 unauthorized must succeed on a later candidate");
+                AssertEqual(expectedToken, usedToken, "Used token mismatch");
+                Assert(usedPort == port, "Used port mismatch");
+                Assert(requestCount >= 3, "Expected at least 3 HTTP attempts (2 unauthorized + 1 ok), got " + requestCount);
+                Assert(Math.Abs(snap.Groups[0].Buckets[0].RemainingFraction - 0.5) < 1e-9, "Parsed bucket fraction mismatch");
+
+                // All wrong candidates must fail (no crash) when none matches.
+                var wrong = new List<string> { "cccccccc-1111-4222-8333-444444444444", "dddddddd-1111-4222-8333-444444444444" };
+                QuotaSnapshot snap2;
+                int port2;
+                string tok2;
+                Assert(!LanguageServerQuota.TryQueryPortsWithCandidates(new int[] { port }, wrong, 10, 10000, out snap2, out port2, out tok2),
+                    "No matching candidate must return false");
+            }
+            finally
+            {
+                stop.Set();
+                try { listener.Stop(); } catch { }
+                try { server.Join(2000); } catch { }
+            }
+        }
+
+        private static void TestLanguageServerPrioritizedUuidScan()
+        {
+            string farUuid = "11111111-2222-4333-8444-555555555555";
+            string nearUuid = "99999999-8888-4777-8666-555555555555";
+            string text = farUuid + new string('x', 700) + " csrf_token=" + nearUuid + new string('y', 40);
+            List<string> list = LanguageServerQuota.ExtractUuidV4CandidatesPrioritized(Encoding.ASCII.GetBytes(text));
+            Assert(list.Count == 2, "Expected 2 prioritized UUID candidates, got " + list.Count);
+            AssertEqual(nearUuid, list[0], "UUID near csrf marker must be prioritized first");
+            AssertEqual(farUuid, list[1], "Far UUID must come second");
+            Assert(LanguageServerQuota.ExtractUuidV4CandidatesPrioritized(null).Count == 0, "Null buffer must return empty");
+        }
+
+        private static void TestLanguageServerProfileMatch(string root)
+        {
+            Assert(!LanguageServerQuota.CommandLineIsMainAntigravityInstance("\"C:\\app\\Antigravity.exe\" --type=renderer"), "Chromium child must not be a main instance");
+            Assert(!LanguageServerQuota.CommandLineIsMainAntigravityInstance("Antigravity.exe --import=file:///C:/x/register_loader.js main.mjs"), "Sidecar helper must not be a main instance");
+            Assert(LanguageServerQuota.CommandLineIsMainAntigravityInstance("C:\\app\\Antigravity.exe"), "Main instance must be recognized");
+            Assert(LanguageServerQuota.CommandLineIsMainAntigravityInstance("C:\\app\\Antigravity.exe --user-data-dir=\"C:\\data\\profiles\\account-3\""), "Main instance with user-data-dir must be recognized");
+
+            string expected = Path.Combine(Path.Combine(root, "profiles"), "account-3");
+            var sidecarOnly = new List<string> { "Antigravity.exe --import=file:///C:/x/register_loader.js main.mjs" };
+            bool? sidecarDefault = LanguageServerQuota.DoesCommandLinesUseProfile(sidecarOnly, "C:\\default-dir", true);
+            Assert(sidecarDefault.HasValue && !sidecarDefault.Value, "Sidecar helper alone must not match the default profile");
+
+            var mainDefault = new List<string> { "C:\\app\\Antigravity.exe --type=gpu-process", "C:\\app\\Antigravity.exe" };
+            bool? def = LanguageServerQuota.DoesCommandLinesUseProfile(mainDefault, "C:\\default-dir", true);
+            Assert(def.HasValue && def.Value, "Main instance without user-data-dir must match the default profile");
+
+            var mainIsolated = new List<string> { "C:\\app\\Antigravity.exe --user-data-dir=\"" + expected + "\"" };
+            bool? iso = LanguageServerQuota.DoesCommandLinesUseProfile(mainIsolated, expected, false);
+            Assert(iso.HasValue && iso.Value, "Matching user-data-dir must match the isolated profile");
+
+            var mainOther = new List<string> { "C:\\app\\Antigravity.exe --user-data-dir=\"C:\\data\\profiles\\other\"" };
+            bool? other = LanguageServerQuota.DoesCommandLinesUseProfile(mainOther, expected, false);
+            Assert(other.HasValue && !other.Value, "Different user-data-dir must not match");
+
+            Assert(!LanguageServerQuota.DoesCommandLinesUseProfile(null, expected, false).HasValue, "Null command lines must return null");
+        }
+
+        private static void TestLanguageServerPortEnumerationAndLockedLog(string root)
+        {
+            // 1) TCP listener enumeration by PID (iphlpapi GetExtendedTcpTable)
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                int selfPid;
+                using (var self = System.Diagnostics.Process.GetCurrentProcess()) { selfPid = self.Id; }
+                int[] ports = LanguageServerQuota.GetListeningPortsForPid(selfPid);
+                Assert(Array.IndexOf(ports, port) >= 0, "GetListeningPortsForPid must include the active listener port " + port);
+                Assert(LanguageServerQuota.GetListeningPortsForPid(0).Length == 0, "PID 0 must return no ports");
+            }
+            finally
+            {
+                try { listener.Stop(); } catch { }
+            }
+
+            // 2) Reading language_server.log while another handle (the running LS) keeps it open for writing
+            string logPath = Path.Combine(NewSubDir(root, "ls-log"), "language_server.log");
+            File.WriteAllText(logPath,
+                "I1221 17:29:21.753260 1 server.go:1727] Language server listening on random port at 61111 for HTTP\r\n" +
+                "I1221 17:29:22.000000 1 server.go:1727] Language server listening on random port at 62222 for HTTP\r\n",
+                new UTF8Encoding(false));
+            using (var writer = new FileStream(logPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            {
+                bool readAllTextFailed = false;
+                try { File.ReadAllText(logPath); }
+                catch (IOException) { readAllTextFailed = true; }
+                Assert(readAllTextFailed, "File.ReadAllText (FileShare.Read) is expected to fail while the log is held open for writing");
+
+                int[] logPorts = LanguageServerQuota.ReadPortsFromLanguageServerLogFile(logPath);
+                Assert(logPorts.Length == 1 && logPorts[0] == 62222, "Last logged port must be read with ReadWrite sharing");
+            }
+            Assert(LanguageServerQuota.ReadPortsFromLanguageServerLogFile(Path.Combine(root, "missing.log")).Length == 0, "Missing log must return no ports");
+        }
+
+        private static void TestLanguageServerSameAccountMatch(string root)
+        {
+            string defaultDir = NewSubDir(root, "samematch-default");
+            string isolatedDir = NewSubDir(root, "samematch-isolated");
+            string otherDir = NewSubDir(root, "samematch-other");
+            File.WriteAllText(Path.Combine(defaultDir, "app_storage.json"),
+                "{\"agy.onboarding.lastLoginUsername\":\"rtabshan33@gmail.com\",\"other\":\"x\"}",
+                new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(isolatedDir, "app_storage.json"),
+                "{\"agy.onboarding.lastLoginUsername\":\"mark.rmn.7769@gmail.com\"}",
+                new UTF8Encoding(false));
+            // otherDir intentionally has no app_storage.json
+
+            var mainDefault = new List<string>
+            {
+                "C:\\app\\Antigravity.exe --type=renderer --user-data-dir=\"C:\\Users\\x\\AppData\\Roaming\\Antigravity\"",
+                "C:\\app\\Antigravity.exe"
+            };
+            var mainIsolated = new List<string> { "C:\\app\\Antigravity.exe --user-data-dir=\"" + isolatedDir + "\"" };
+            var mainNoEmail = new List<string> { "C:\\app\\Antigravity.exe --user-data-dir=\"" + otherDir + "\"" };
+
+            AssertEqual(defaultDir, LanguageServerQuota.GetDataDirFromMainCommandLine("C:\\app\\Antigravity.exe", defaultDir),
+                "Main instance without --user-data-dir must map to the default data dir");
+            AssertEqual(Path.GetFullPath(isolatedDir), LanguageServerQuota.GetDataDirFromMainCommandLine("C:\\app\\Antigravity.exe --user-data-dir=\"" + isolatedDir + "\"", defaultDir),
+                "Main instance with --user-data-dir must map to that dir");
+            Assert(LanguageServerQuota.GetDataDirFromMainCommandLine("C:\\app\\Antigravity.exe --type=gpu-process", defaultDir) == null,
+                "Chromium child must not map to a data dir");
+
+            Assert(LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "rtabshan33@gmail.com"),
+                "Running default instance signed in with the target e-mail must match");
+            Assert(LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "RTABSHAN33@GMAIL.COM"),
+                "E-mail match must be case-insensitive");
+            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "mark.rmn.7769@gmail.com"),
+                "Different signed-in e-mail must not match");
+            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, ""),
+                "Empty target e-mail must never match");
+            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(null, defaultDir, "rtabshan33@gmail.com"),
+                "Failed command-line query must not match");
+            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mainNoEmail, defaultDir, "rtabshan33@gmail.com"),
+                "Running instance without readable app_storage.json must not match");
+
+            var mixed = new List<string>(mainDefault);
+            mixed.Add(mainIsolated[0]);
+            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mixed, defaultDir, "rtabshan33@gmail.com"),
+                "Mixed accounts across running instances must not match");
+
+            AssertEqual(defaultDir, LanguageServerQuota.FindRunningDataDirForAccount(mainDefault, defaultDir, "rtabshan33@gmail.com"),
+                "Matching running instance must expose its data dir");
+            Assert(LanguageServerQuota.FindRunningDataDirForAccount(mainDefault, defaultDir, "mark.rmn.7769@gmail.com") == null,
+                "Non-matching account must return null data dir");
+        }
+
+        private static void TestLanguageServerTempPidRegistry(string root)
+        {
+            string regRoot = NewSubDir(root, "templs-reg");
+            int pid = System.Diagnostics.Process.GetCurrentProcess().Id;
+            long ticks;
+            using (var self = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                ticks = self.StartTime.ToUniversalTime().Ticks;
+            }
+
+            string regPath = LanguageServerQuota.GetTempPidRegistryPath(regRoot);
+            Assert(regPath.EndsWith("templs.pids", StringComparison.OrdinalIgnoreCase), "Temp PID registry file name mismatch");
+
+            LanguageServerQuota.RegisterTempPid(regRoot, pid, ticks);
+            LanguageServerQuota.RegisterTempPid(regRoot, 2147483646, ticks);
+            HashSet<int> loaded = LanguageServerQuota.LoadTempPids(regRoot);
+            Assert(loaded.Contains(pid), "Alive registered temp PID must be loaded");
+            Assert(!loaded.Contains(2147483646), "Non-existent PID must be ignored by LoadTempPids");
+
+            string staleRoot = NewSubDir(root, "templs-reg-stale");
+            LanguageServerQuota.RegisterTempPid(staleRoot, pid, ticks - TimeSpan.TicksPerMinute);
+            Assert(!LanguageServerQuota.LoadTempPids(staleRoot).Contains(pid), "PID with mismatched start time must be ignored");
+
+            LanguageServerQuota.UnregisterTempPid(regRoot, pid);
+            Assert(!LanguageServerQuota.LoadTempPids(regRoot).Contains(pid), "Unregistered PID must no longer be loaded");
+            LanguageServerQuota.UnregisterTempPid(regRoot, 2147483646);
+            Assert(!File.Exists(regPath), "Registry file must be deleted after last PID is unregistered");
+            Assert(LanguageServerQuota.LoadTempPids(regRoot).Count == 0, "Registry must be empty after unregister");
+
+            string gemini = NewSubDir(root, "gemini-dir");
+            string oldDir = Path.Combine(gemini, "agy-quota-oldoldold1");
+            string newDir = Path.Combine(gemini, "agy-quota-newnewnew1");
+            string otherDir = Path.Combine(gemini, "unrelated-dir");
+            Directory.CreateDirectory(oldDir);
+            Directory.CreateDirectory(newDir);
+            Directory.CreateDirectory(otherDir);
+            Directory.SetLastWriteTimeUtc(oldDir, DateTime.UtcNow.AddHours(-3));
+            int removed = LanguageServerQuota.CleanupStaleQuotaTempDirs(gemini, DateTime.UtcNow.AddHours(-1));
+            Assert(removed == 1, "Expected exactly 1 stale temp dir removed, got " + removed);
+            Assert(!Directory.Exists(oldDir), "Old agy-quota-* dir must be removed");
+            Assert(Directory.Exists(newDir), "Recent agy-quota-* dir must be kept");
+            Assert(Directory.Exists(otherDir), "Unrelated dir must be kept");
+        }
+
+        private static void TestLanguageServerCappedReadAndConcurrentPidRegistry(string root)
+        {
+            byte[] small = Encoding.UTF8.GetBytes("{\"ok\":true}");
+            bool truncated;
+            using (var ms = new MemoryStream(small))
+            {
+                string read = LanguageServerQuota.ReadStreamCappedUtf8(ms, 64, out truncated);
+                Assert(!truncated, "Small payload must not be marked truncated");
+                AssertEqual("{\"ok\":true}", read, "Small payload content mismatch");
+            }
+
+            byte[] exact = Encoding.UTF8.GetBytes("1234567890");
+            using (var ms = new MemoryStream(exact))
+            {
+                string read = LanguageServerQuota.ReadStreamCappedUtf8(ms, 10, out truncated);
+                Assert(!truncated, "Exact-limit payload must not be marked truncated");
+                AssertEqual("1234567890", read, "Exact-limit payload content mismatch");
+            }
+
+            byte[] oversized = Encoding.UTF8.GetBytes("123456789012345");
+            using (var ms = new MemoryStream(oversized))
+            {
+                string read = LanguageServerQuota.ReadStreamCappedUtf8(ms, 10, out truncated);
+                Assert(truncated, "Oversized payload must be marked truncated");
+                AssertEqual("1234567890", read, "Truncated payload must stop at maxBytes");
+            }
+
+            string regRoot = NewSubDir(root, "templs-reg-concurrent");
+            var exceptions = new List<Exception>();
+            var exLock = new object();
+            var threads = new List<System.Threading.Thread>();
+            for (int t = 0; t < 4; t++)
+            {
+                int basePid = 100000 + t * 100;
+                var th = new System.Threading.Thread(delegate()
+                {
+                    try
+                    {
+                        for (int i = 0; i < 15; i++)
+                        {
+                            int fakePid = basePid + i;
+                            LanguageServerQuota.RegisterTempPid(regRoot, fakePid, 123456L);
+                            LanguageServerQuota.UnregisterTempPid(regRoot, fakePid);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        lock (exLock) { exceptions.Add(ex); }
+                    }
+                });
+                threads.Add(th);
+                th.Start();
+            }
+            foreach (var th in threads) th.Join();
+            Assert(exceptions.Count == 0, "Concurrent Register/UnregisterTempPid must not throw: " + (exceptions.Count > 0 ? exceptions[0].Message : ""));
+            string regPath = LanguageServerQuota.GetTempPidRegistryPath(regRoot);
+            Assert(!File.Exists(regPath), "Registry file should be removed after all concurrent PIDs are unregistered");
         }
 
         private static void TestPluginInstallerPathAndLifecycle(string root)

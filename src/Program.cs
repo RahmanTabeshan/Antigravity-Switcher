@@ -451,6 +451,7 @@ namespace AntigravitySwitcher
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 UpdateChecker.CleanupStaleTempDirs();
+                try { LanguageServerQuota.CleanupStaleTempDirs(); } catch { }
                 store.RefreshAccountEmailsLocked(ref config, ProfileStore.GetDefaultAntigravityDataDir(), 500);
                 Application.Run(new MainForm(store, config, warning, startInTray));
                 return 0;
@@ -644,8 +645,8 @@ namespace AntigravitySwitcher
 
                                 bool recovered;
                                 targetCreds = CredentialVault.LoadVault(targetVaultDir, out recovered);
-                                CredentialVault.ApplyLiveCredentials(targetCreds);
                                 credentialsModified = true;
+                                CredentialVault.ApplyLiveCredentials(targetCreds);
                             }
 
                             config.ActiveProfileId = target.Id;

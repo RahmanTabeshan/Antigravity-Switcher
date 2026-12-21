@@ -3,6 +3,47 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.21.1] - 2026-12-21
+
+### Fixed
+- **شکست روش B وقتی Antigravity با پروفایل دیگری (مثلاً `default` از منوی Start) ولی با همان اکانت اجرا می‌شود:** پیش‌تر تطابق فقط با دایرکتوری `--user-data-dir` انجام می‌شد؛ اگر پروفایل فعال `account-3` (ایزوله) بود ولی Antigravity از منوی Start روی پروفایل `default` و با همان ایمیل وارد شده بود، روش B با خطای «Antigravity در حال اجرا با پروفایل دیگری کار می‌کند…» رد می‌کرد و چون پروفایل ایزوله هنوز vault نداشت، روش موقت هم با «نشست ذخیره‌شده ندارد» شکست می‌خورد (همان خطای مشاهده‌شده در برنامه).
+  - اکنون علاوه بر تطابق دایرکتوری، اگر **همهٔ** نمونه‌های در حال اجرای Antigravity با همان ایمیل اکانت هدف وارد شده باشند (از کلید غیرمحرمانهٔ `agy.onboarding.lastLoginUsername` در `app_storage.json` همان دایرکتوری)، نشست زنده متعلق به اکانت هدف دانسته می‌شود: برای اکانت فعال سهمیه از همان `language_server` در حال اجرا و از پورت لاگ همان دایرکتوری خوانده می‌شود، و برای اکانت غیرفعال `language_server` موقت با اعتبارنامه‌های زنده (بدون swap) اجرا می‌شود.
+  - در این حالت‌ها نشست زنده پس از موفقیت در vault همان پروفایل ذخیره می‌شود تا پروفایل ایزولهٔ فعال هم بدون سوییچ‌کردن از آن، vault داشته باشد.
+  - اگر ایمیل قابل خواندن نباشد یا نمونه‌های در حال اجرا اکانت‌های متفاوتی داشته باشند، رفتار محافظه‌کارانهٔ قبلی حفظ می‌شود (خطا یا swap با vault).
+- **استفادهٔ مجدد از نتیجهٔ یک بار پرس‌وجوی WMI در هر تلاش روش B:** دستورهای `Antigravity.exe` یک بار در هر فراخوانی fallback خوانده و بین مسیر «LS در حال اجرا» و «LS موقت» به اشتراک گذاشته می‌شود (کاهش تأخیر و یکدستی تصمیم).
+- ۱ تست واحد جدید (`LanguageServerQuota.SameAccountProfileMismatch`) برای تطابق ایمیل اکانت در نمونهٔ در حال اجرا — مجموعاً **۴۷ تست C#**.
+
+## [1.21.0] - 2026-12-21
+
+### Added
+- **روش B برای اکانت فعال حتی وقتی Antigravity بسته است یا با پروفایل دیگری اجرا می‌شود:** در نبود `language_server` در حال اجرای همان پروفایل، یک `language_server` موقت با اعتبارنامه‌های زندهٔ همان اکانت اجرا می‌شود (بدون swap) و فقط اگر پروفایل دیگری در حال اجرا باشد و vault موجود باشد، نشست اکانت فعال موقتاً swap می‌شود.
+- **تشخیص و ردیابی `language_server` موقت:** ثبت PID در فایل `templs.pids`، حذف آن از `ProcessGuard.CheckRunning` و از انتخابگر LS فعال، و پاک‌سازی خودکار پوشه‌های قدیمی `~/.gemini/agy-quota-*` هنگام شروع GUI.
+- ۵ تست واحد جدید (`LanguageServerQuota.CsrfRetryOnUnauthorized`، `PrioritizedUuidScan`، `MainInstanceAndProfileMatch`، `TempPidRegistryAndCleanup`، `PortEnumerationAndLockedLog`) — مجموعاً **۴۶ تست C# PASS**.
+
+### Fixed
+- **حلقهٔ توکن CSRF (روش B):** هر پاسخ `401/403` (حتی با بدنهٔ `unauthorized` بدون کلمهٔ `csrf`) «توکن اشتباه» تلقی می‌شود و کاندیدهای بعدی روی پورت لاگ امتحان می‌شوند؛ با سقف ۴۰۰ کاندید و بودجهٔ زمانی ۱۵ ثانیه، اولویت‌دهی به UUIDهای نزدیک به `csrf` و پوشش UUIDهای مرزی بین chunkهای اسکن حافظه.
+- **تشخیص پروفایل در حال اجرا:** پردازهٔ کمکی `Antigravity.exe --import=... main.mjs` و پردازه‌های `--type=` نادیده گرفته می‌شوند تا پروفایل `default` خطای مثبت کاذب نداشته باشد.
+- **شکاف rollback در سوییچ اکانت:** `credentialsModified` پیش از `ApplyLiveCredentials` ست می‌شود تا خطای نیمه‌کارهٔ اعتبارنامه‌ها هم rollback شود.
+- **جلوگیری از همگام‌سازی هم‌زمان در GUI:** در حین هر sync (تکی یا همگانی) دکمه‌های رفرش سایر کارت‌ها غیرفعال می‌شوند و `SyncSingleProfileAsync` با `HasAnySyncing()` محافظت می‌شود.
+- **تایم‌اوت `runSyncAll` پلاگین:** افزایش به `max(90s, min(600s, N×80s + 30s))` برای پوشش بدترین حالت روش B.
+- **موارد کیفی:** بررسی خروج `language_server` موقت و ثبت لاگ، حذف نسخهٔ هاردکد `2.42.0`، حذف لاگ تکراری `QuotaSync methodB OK`، تلاش غیرمسدودکننده برای قفل در تیک تایمر UI، اعمال تغییرات ظاهری/زبان/حریم خصوصی فقط پس از موفقیت ذخیرهٔ تنظیمات، همگام‌سازی thread-safe پوشهٔ موقت آپدیت، و افزودن `.workbuddy-ai/` به `.gitignore`.
+- **یافتن پورت `language_server` در حال اجرا (باگ کشف‌شده در اعتبارسنجی زنده):** خواندن `language_server.log` با `FileShare.ReadWrite | FileShare.Delete` انجام می‌شود (قبلاً `File.ReadAllText` به‌خاطر باز بودن لاگ توسط LS خطای sharing می‌داد و پورت لاگ نادیده گرفته می‌شد)؛ شمارش پورت‌های Listen هر PID با P/Invoke `iphlpapi!GetExtendedTcpTable` انجام می‌شود و دیگر به `powershell.exe`/`Get-NetTCPConnection` با تایم‌اوت ۶ ثانیه وابسته نیست.
+- **رفع شکست روش B موقت در محیط‌هایی با متغیرهای محیطی هم‌نام با حروف بزرگ/کوچک:** اگر پردازهٔ والد هر دو `HTTPS_PROXY` و `https_proxy` (یا مشابه آن) را داشته باشد، `ProcessStartInfo.EnvironmentVariables` استثنای «Item has already been added» می‌داد و روش B موقت همیشه شکست می‌خورد؛ اکنون تکراری‌ها موقتاً حذف و پس از ساخت پردازه بازگردانده می‌شوند.
+- **اعتبارسنجی فایل `SHA256SUMS.txt` در `scripts/build-release.ps1`:** پس از نوشتن، محتوای فایل بازخوانی و با هش‌های محاسبه‌شده مقایسه می‌شود تا فایل خالی/صفرشده (مشاهده‌شده در بیلد ۱.۲۱.۰) بی‌صدا منتشر نشود.
+
+## [1.20.0] - 2026-12-21
+
+### Added
+- **روش جایگزین خودکار سهمیه از `language_server` (Fallback) هنگام خطای `agy.exe`:**
+  - هر دو مسیر رفرش تکی (`↻`) و همگانی (Sync All) و دستورهای CLI (`--sync-quota` / `--sync-all`) ابتدا **روش A** (`agy.exe usage --json` + `agy.exe models`) را اجرا می‌کنند؛ اگر خطا بدهد (مثل `Eligibility check failed` / کشور پشتیبانی‌نشده)، به‌صورت خودکار **روش B** یعنی RPC لوکال `exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary` با `forceRefresh: true` اجرا می‌شود (ماژول جدید `src/LanguageServerQuota.cs`).
+  - **اکانت فعال:** اگر Antigravity با همان پروفایل در حال اجرا باشد، سهمیه از همان `language_server` در حال اجرا خوانده می‌شود (تأیید تطابق `--user-data-dir`، کش توکن CSRF بر اساس PID/زمان شروع، و اسکن فقط‌خواندنی حافظه برای UUID توکن CSRF که با هر اجرای Antigravity عوض می‌شود).
+  - **اکانت غیرفعال:** نشست ذخیره‌شدهٔ اکانت موقتاً از vault اعمال و یک `language_server` موقت و ایزوله (با `--app_data_dir` یکتا و توکن CSRF اختصاصی خود برنامه) اجرا می‌شود، سهمیه خوانده و در پایان پردازه بسته، پوشهٔ موقت حذف و نشست اکانت فعال بازیابی می‌شود؛ از همان ژورنال بازیابی/قفل `ExecuteQuotaSwap` استفاده می‌شود و در صورت refresh شدن توکن توسط LS، نسخهٔ به‌روز در vault اکانت ذخیره می‌گردد.
+  - در حالت fallback لیست مدل‌های قبلی همان پروفایل (`AvailableModels`) حفظ می‌شود تا نشانگر مدل‌ها صفر نشود.
+  - پیام خطای نهایی در صورت شکست هر دو روش، خطای روش A را همراه با علت شکست روش جایگزین نمایش می‌دهد.
+- افزودن ۴ تست واحد جدید (`LanguageServerQuota.ParseQuotaJson`، `LanguageServerQuota.UuidV4Scan`، `LanguageServerQuota.ExeDiscovery`، `QuotaService.PreserveAvailableModels`) — مجموعاً **۴۱ تست C# PASS**.
+- افزایش timeout پویا در `runSyncAll` پلاگین MCP (۷۵ تا ۴۸۰ ثانیه) برای پوشش زمان اجرای fallback در اکانت‌های متعدد.
+- به‌روزرسانی مستندات `README.md` و `README.en.md` برای توضیح روش جایگزین.
+
 ## [1.19.3] - 2026-12-21
 
 ### Fixed

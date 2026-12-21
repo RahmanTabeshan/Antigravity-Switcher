@@ -185,6 +185,7 @@ namespace AntigravitySwitcher
                             !string.Equals(p.AccountEmail, newEmail, StringComparison.Ordinal))
                         {
                             p.AccountEmail = newEmail;
+                            p.Name = newEmail;
                             changed = true;
                         }
                     }
@@ -220,6 +221,7 @@ namespace AntigravitySwitcher
                         !string.Equals(p.AccountEmail, newEmail, StringComparison.Ordinal))
                     {
                         p.AccountEmail = newEmail;
+                        p.Name = newEmail;
                         changed = true;
                     }
                 }
@@ -320,6 +322,17 @@ namespace AntigravitySwitcher
 
         private string ReadLastLoginUsername(string profileDataDir, out DateTime writeTimeUtc)
         {
+            return ReadLastLoginUsernameFromDir(profileDataDir, out writeTimeUtc);
+        }
+
+        /// <summary>
+        /// Reads ONLY the non-secret "agy.onboarding.lastLoginUsername" key from a profile data
+        /// directory's app_storage.json (the Gmail address Antigravity last signed in with in that
+        /// data directory). Returns "" when the file or key is missing or unreadable.
+        /// Never reads any token, cookie, or auth field.
+        /// </summary>
+        internal static string ReadLastLoginUsernameFromDir(string profileDataDir, out DateTime writeTimeUtc)
+        {
             writeTimeUtc = DateTime.MinValue;
             if (string.IsNullOrWhiteSpace(profileDataDir)) return "";
             string appStoragePath = Path.Combine(profileDataDir, "app_storage.json");
@@ -330,7 +343,8 @@ namespace AntigravitySwitcher
                 writeTimeUtc = File.GetLastWriteTimeUtc(appStoragePath);
                 string json = File.ReadAllText(appStoragePath, Encoding.UTF8);
                 if (string.IsNullOrWhiteSpace(json)) return "";
-                var dict = _serializer.DeserializeObject(json) as Dictionary<string, object>;
+                var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                var dict = serializer.DeserializeObject(json) as Dictionary<string, object>;
                 if (dict == null) return "";
 
                 object val;
