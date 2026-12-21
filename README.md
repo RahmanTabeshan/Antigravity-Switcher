@@ -53,12 +53,12 @@
 
 از صفحهٔ [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest) دانلود کنید:
 
-1. **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.19.2.exe`
+1. **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.19.3.exe`
    - نصب در مسیر ثابت `%LOCALAPPDATA%\Programs\Antigravity Switcher\` بدون نیاز به دسترسی Admin
    - ساخت شورتکات دسکتاپ و منوی استارت با آیکون اختصاصی
    - گزینهٔ اختیاری **«Add optional shortcut plugin inside Antigravity»** داخل ویزارد نصب (فایل `mcp_config.json` هنگام نصب به‌صورت پویا ساخته می‌شود)
    - حذف استاندارد از **Add/Remove Programs** (با حفظ اکانت‌ها و پروفایل‌های ذخیره‌شده)
-2. **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.19.2.exe`
+2. **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.19.3.exe`
 
 > **نکته:** صحت فایل‌های دانلودشده را می‌توانید با `SHA256SUMS.txt` در همان Release بررسی کنید. از آنجا که فایل اجرایی این پروژهٔ متن‌باز بدون گواهی امضای کد (Code Signing) است، ممکن است Windows SmartScreen هشدار دهد؛ در این صورت با زدن **More info → Run anyway** اجرا کنید. تغییرات کامل هر نسخه در [CHANGELOG.md](CHANGELOG.md) ثبت شده است.
 

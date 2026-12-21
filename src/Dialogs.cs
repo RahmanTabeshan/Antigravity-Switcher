@@ -887,6 +887,7 @@ namespace AntigravitySwitcher
         private bool _isDownloading;
         private bool _cancelRequested;
         private bool _launchingUpdate;
+        private readonly bool _canAutoInstall;
         private int _progressPct;
         private string _tempDir;
 
@@ -1108,7 +1109,17 @@ namespace AntigravitySwitcher
 
             string targetUrl = isInstalled ? info.SetupDownloadUrl : info.PortableDownloadUrl;
             long targetSize = isInstalled ? info.SetupSizeBytes : info.PortableSizeBytes;
-            bool canAutoInstall = !string.IsNullOrEmpty(targetUrl) && !string.IsNullOrEmpty(info.ChecksumsDownloadUrl);
+            _canAutoInstall = !string.IsNullOrEmpty(targetUrl) && !string.IsNullOrEmpty(info.ChecksumsDownloadUrl);
+
+            lblPrompt.Text = _canAutoInstall
+                ? I18n.T(
+                    "آیا مایلید این آپدیت با تأیید امنیتی SHA-256 دانلود و نصب شود؟",
+                    "Download and install this update with SHA-256 verification?"
+                )
+                : I18n.T(
+                    "نصب خودکار برای این نسخه در دسترس نیست؛ می‌توانید از صفحهٔ انتشار دانلود کنید.",
+                    "Automatic install is unavailable for this release; please download from the Release Page."
+                );
 
             string sizeStr = UpdateChecker.FormatFileSize(targetSize);
             _btnInstall = new ModernButton
@@ -1122,10 +1133,10 @@ namespace AntigravitySwitcher
                 Font = Theme.CreateFont(8.8f, FontStyle.Bold),
                 CornerRadius = 9,
                 RtlText = rtl,
-                Enabled = canAutoInstall
+                Enabled = _canAutoInstall
             };
             _btnInstall.Click += (s, e) => StartInAppUpdate(isInstalled);
-            if (canAutoInstall)
+            if (_canAutoInstall)
             {
                 placeBtn(_btnInstall);
                 AcceptButton = _btnInstall;
@@ -1134,8 +1145,8 @@ namespace AntigravitySwitcher
             {
                 _lblStatus.ForeColor = Theme.AccentAmber;
                 _lblStatus.Text = I18n.T(
-                    "بستهٔ خودکار یا فایل SHA256SUMS.txt برای این نسخه پیدا نشد — از صفحهٔ انتشار دانلود کنید.",
-                    "Auto-update package or SHA256SUMS.txt missing — please download from Release Page."
+                    "بستهٔ خودکار یا فایل SHA256SUMS.txt برای این نسخه پیدا نشد.",
+                    "Auto-update package or SHA256SUMS.txt was not found for this release."
                 );
             }
 
@@ -1385,10 +1396,10 @@ namespace AntigravitySwitcher
                         }
                         catch
                         {
-                            if (!readyToLaunch) CleanupTempDir();
+                            if (!_launchingUpdate) CleanupTempDir();
                         }
                     }
-                    else if (!readyToLaunch)
+                    else if (!_launchingUpdate)
                     {
                         CleanupTempDir();
                     }
@@ -1399,7 +1410,7 @@ namespace AntigravitySwitcher
         private void ResetUiAfterFailure(string message)
         {
             _progressBar.Visible = false;
-            _btnInstall.Enabled = true;
+            _btnInstall.Enabled = _canAutoInstall;
             _btnPage.Enabled = true;
             _btnClose.Text = I18n.T("فعلاً نه", "Later");
             _lblStatus.ForeColor = _cancelRequested ? Theme.TextMuted : Theme.AccentAmber;

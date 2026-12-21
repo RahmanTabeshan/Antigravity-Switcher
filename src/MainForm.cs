@@ -1007,7 +1007,7 @@ namespace AntigravitySwitcher
             }
             _btnUpdate.AccessibleName = _btnUpdate.Text;
             Size measured = TextRenderer.MeasureText(_btnUpdate.Text, _btnUpdate.Font);
-            _btnUpdate.Width = Math.Max(96, Math.Min(138, measured.Width + 34));
+            _btnUpdate.Width = Math.Max(96, Math.Min(168, measured.Width + 34));
             _btnUpdate.Location = new Point(_btnPrivacy.Left - 8 - _btnUpdate.Width, 25);
             _btnUpdate.Invalidate();
         }
@@ -1082,7 +1082,7 @@ namespace AntigravitySwitcher
                                             ToolTipIcon.Info
                                         );
                                     }
-                                    else
+                                    else if (isManual || (!_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing()))
                                     {
                                         OpenUpdateDialog();
                                     }

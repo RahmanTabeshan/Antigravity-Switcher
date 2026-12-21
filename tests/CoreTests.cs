@@ -900,6 +900,20 @@ namespace AntigravitySwitcherTests
             Assert(script.Contains("O''Brien"), "Single quotes must be escaped in PowerShell script");
             Assert(script.Contains(".old"), "Script must keep .old backup for rollback");
             Assert(UpdateChecker.CanWriteToDirectory(dir), "Temp directory should be writable");
+
+            AssertEqual("Setup.exe", UpdateChecker.SanitizeAssetFileName(@"..\..\Setup.exe"), "Asset filename must strip traversal");
+            AssertEqual("", UpdateChecker.SanitizeAssetFileName(".."), "Dot-dot asset name must be rejected");
+            string capText;
+            using (var ms = new MemoryStream(Encoding.UTF8.GetBytes("hello world")))
+            {
+                Assert(UpdateChecker.TryReadCappedUtf8(ms, 32, out capText) && capText == "hello world", "Capped read within limit");
+            }
+            using (var ms = new MemoryStream(Encoding.UTF8.GetBytes("0123456789")))
+            {
+                Assert(!UpdateChecker.TryReadCappedUtf8(ms, 5, out capText), "Capped read must reject oversized stream");
+            }
+            Assert(UpdateChecker.IsTrustedApiResponseUri(new Uri("https://api.github.com/repos/a/b")), "api.github.com HTTPS allowed");
+            Assert(!UpdateChecker.IsTrustedApiResponseUri(new Uri("https://evil.example/repos/a/b")), "Non-api.github.com host rejected");
         }
 
         private static void TestAutoCheckUpdatesBackCompat(string root)

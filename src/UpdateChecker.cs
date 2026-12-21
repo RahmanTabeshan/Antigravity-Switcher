@@ -187,11 +187,18 @@ namespace AntigravitySwitcher
                         errorMessage = I18n.T("پاسخ خالی از سرور GitHub دریافت شد.", "Received an empty response from GitHub.");
                         return null;
                     }
-                    using (var sr = new StreamReader(stream, Encoding.UTF8))
+                    if (!IsTrustedApiResponseUri(resp.ResponseUri))
                     {
-                        string json = sr.ReadToEnd();
-                        return ParseReleaseJson(json, currentVersion, out errorMessage);
+                        errorMessage = I18n.T("پاسخ از سرور غیرمجاز دریافت شد.", "Unexpected redirect host when checking for updates.");
+                        return null;
                     }
+                    string json;
+                    if (!TryReadCappedUtf8(stream, 1024 * 1024, out json))
+                    {
+                        errorMessage = I18n.T("حجم پاسخ دریافتی از GitHub بیش از حد مجاز است.", "Release metadata response exceeded safety limit.");
+                        return null;
+                    }
+                    return ParseReleaseJson(json, currentVersion, out errorMessage);
                 }
             }
             catch (WebException wex)
@@ -234,6 +241,59 @@ namespace AntigravitySwitcher
             {
                 errorMessage = I18n.T("خطا در بررسی آپدیت: ", "Update check failed: ") + ex.Message;
                 return null;
+            }
+        }
+
+        internal static bool IsTrustedApiResponseUri(Uri uri)
+        {
+            if (uri == null) return false;
+            return string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(uri.Host, "api.github.com", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool TryReadCappedUtf8(Stream stream, int maxBytes, out string text)
+        {
+            text = "";
+            if (stream == null || maxBytes <= 0) return false;
+            using (var ms = new MemoryStream())
+            {
+                byte[] buf = new byte[4096];
+                int total = 0;
+                int n;
+                while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    total += n;
+                    if (total > maxBytes) return false;
+                    ms.Write(buf, 0, n);
+                }
+                text = Encoding.UTF8.GetString(ms.ToArray());
+                return true;
+            }
+        }
+
+        public static void CleanupStaleTempDirs()
+        {
+            try
+            {
+                string root = Path.Combine(Path.GetTempPath(), "AntigravitySwitcherUpdate");
+                if (!Directory.Exists(root)) return;
+                DateTime cutoff = DateTime.UtcNow.AddHours(-1);
+                foreach (string sub in Directory.GetDirectories(root))
+                {
+                    try
+                    {
+                        if (Directory.GetLastWriteTimeUtc(sub) < cutoff)
+                        {
+                            Directory.Delete(sub, true);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            catch
+            {
             }
         }
 
@@ -288,10 +348,11 @@ namespace AntigravitySwitcher
                     {
                         var asset = item as Dictionary<string, object>;
                         if (asset == null) continue;
-                        string name = GetString(asset, "name");
+                        string rawName = GetString(asset, "name");
+                        string name = SanitizeAssetFileName(rawName);
                         string url = GetString(asset, "browser_download_url");
                         long size = GetLong(asset, "size");
-                        if (!IsTrustedReleaseUrl(url)) continue;
+                        if (string.IsNullOrEmpty(name) || !IsTrustedReleaseUrl(url)) continue;
 
                         if (name.IndexOf("Setup", StringComparison.OrdinalIgnoreCase) >= 0 &&
                             name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
@@ -322,6 +383,15 @@ namespace AntigravitySwitcher
                 errorMessage = I18n.T("پردازش اطلاعات آپدیت ناموفق بود: ", "Failed to parse release info: ") + ex.Message;
                 return null;
             }
+        }
+
+        internal static string SanitizeAssetFileName(string rawName)
+        {
+            if (string.IsNullOrWhiteSpace(rawName)) return "";
+            string leaf = Path.GetFileName(rawName.Trim());
+            if (string.IsNullOrEmpty(leaf) || leaf == "." || leaf == "..") return "";
+            if (leaf.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return "";
+            return leaf;
         }
 
         internal static Dictionary<string, string> ParseSha256Sums(string content)
@@ -413,20 +483,57 @@ namespace AntigravitySwitcher
                 string dir = Path.GetDirectoryName(destPath);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-                var req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "GET";
-                req.UserAgent = "Antigravity-Switcher/" + NormalizeVersionString(Program.GetAppVersion());
-                req.Timeout = 15000;
-                req.ReadWriteTimeout = 30000;
-                req.AllowAutoRedirect = true;
-
-                using (var resp = (HttpWebResponse)req.GetResponse())
+                Uri currentUri = new Uri(url.Trim());
+                HttpWebResponse resp = null;
+                try
                 {
-                    if (!IsTrustedDownloadHost(resp.ResponseUri))
+                    // Follow redirects manually so EVERY intermediate hop is checked against our HTTPS host allowlist
+                    const int MaxRedirects = 5;
+                    for (int hop = 0; hop <= MaxRedirects; hop++)
                     {
-                        errorMessage = I18n.T("مسیر تغییر‌یافتهٔ دانلود مورد تأیید نیست.", "Download redirected to an untrusted host.");
+                        if (!IsTrustedDownloadHost(currentUri))
+                        {
+                            errorMessage = I18n.T("مسیر تغییر‌یافتهٔ دانلود مورد تأیید نیست.", "Download redirected to an untrusted host.");
+                            return false;
+                        }
+
+                        var req = (HttpWebRequest)WebRequest.Create(currentUri);
+                        req.Method = "GET";
+                        req.UserAgent = "Antigravity-Switcher/" + NormalizeVersionString(Program.GetAppVersion());
+                        req.Timeout = 15000;
+                        req.ReadWriteTimeout = 30000;
+                        req.AllowAutoRedirect = false;
+
+                        resp = (HttpWebResponse)req.GetResponse();
+                        int status = (int)resp.StatusCode;
+                        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
+                        {
+                            string location = resp.Headers["Location"];
+                            resp.Close();
+                            resp = null;
+                            if (string.IsNullOrWhiteSpace(location) || hop == MaxRedirects)
+                            {
+                                errorMessage = I18n.T("مسیر دانلود نامعتبر است.", "Invalid or excessive download redirects.");
+                                return false;
+                            }
+                            Uri nextUri;
+                            if (!Uri.TryCreate(currentUri, location, out nextUri))
+                            {
+                                errorMessage = I18n.T("نشانی تغییرمسیر دانلود نامعتبر است.", "Malformed download redirect URL.");
+                                return false;
+                            }
+                            currentUri = nextUri;
+                            continue;
+                        }
+                        break;
+                    }
+
+                    if (resp == null)
+                    {
+                        errorMessage = I18n.T("پاسخی از سرور دانلود دریافت نشد.", "No response from download server.");
                         return false;
                     }
+
                     long total = resp.ContentLength > 0 ? resp.ContentLength : expectedSizeBytes;
                     if (total > MaxDownloadBytes)
                     {
@@ -473,6 +580,13 @@ namespace AntigravitySwitcher
                         fs.Flush(true);
                     }
                 }
+                finally
+                {
+                    if (resp != null)
+                    {
+                        try { resp.Close(); } catch { }
+                    }
+                }
 
                 if (File.Exists(destPath)) File.Delete(destPath);
                 File.Move(partPath, destPath);
@@ -491,10 +605,11 @@ namespace AntigravitySwitcher
 
         public static void LaunchSetupInstaller(string setupExePath)
         {
+            // AntigravitySwitcher.iss already handles relaunch on silent upgrades via skipifnotsilent.
             var psi = new ProcessStartInfo
             {
                 FileName = setupExePath,
-                Arguments = "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS",
+                Arguments = "/SILENT /CLOSEAPPLICATIONS",
                 WorkingDirectory = Path.GetDirectoryName(setupExePath),
                 UseShellExecute = true
             };

@@ -1105,7 +1105,13 @@ namespace AntigravitySwitcher
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-            Color bg = !Enabled ? Theme.BgDisabled : (_hover ? Theme.BgCardHover : _fillColor);
+            Color bg = !Enabled
+                ? Theme.BgDisabled
+                : (_hover
+                    ? (_fillColor == Theme.BgSurface
+                        ? Theme.BgCardHover
+                        : (Theme.IsDark ? ControlPaint.Light(_fillColor, 0.08f) : ControlPaint.Dark(_fillColor, 0.04f)))
+                    : _fillColor);
             Color border = Focused ? Theme.AccentCyan : (_hover && Enabled ? Theme.BorderStrong : _borderColor);
             Color fg = Enabled ? _textColor : Theme.TextMuted;
 

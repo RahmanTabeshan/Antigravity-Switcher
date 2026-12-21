@@ -450,6 +450,7 @@ namespace AntigravitySwitcher
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                UpdateChecker.CleanupStaleTempDirs();
                 store.RefreshAccountEmailsLocked(ref config, ProfileStore.GetDefaultAntigravityDataDir(), 500);
                 Application.Run(new MainForm(store, config, warning, startInTray));
                 return 0;

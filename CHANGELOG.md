@@ -3,6 +3,17 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.19.3] - 2026-12-21
+
+### Fixed
+- **سخت‌سازی و پاک‌سازی ماژول آپدیت (`src/UpdateChecker.cs` و `src/Dialogs.cs`):**
+  - پاک‌سازی خودکار پوشه‌های قدیمی `%TEMP%\AntigravitySwitcherUpdate\` هنگام اجرای GUI (`CleanupStaleTempDirs`)، حذف فلگ زائد `/RESTARTAPPLICATIONS` هنگام اجرای نصاب (بازراه‌اندازی توسط `skipifnotsilent` انجام می‌شود) و پاک‌سازی `_tempDir` در همهٔ حالات لغو/خطا (`!_launchingUpdate`).
+  - پاک‌سازی نام فایل asset با `SanitizeAssetFileName` (`Path.GetFileName`)، بررسی دستی تمام تغییرمسیرهای (redirect) دانلود با `IsTrustedDownloadHost` (`AllowAutoRedirect = false`)، بررسی `api.github.com` و محدودکردن حجم پاسخ JSON به `1 MB` (`TryReadCappedUtf8`).
+  - جلوگیری از باز شدن خودکار پنجرهٔ مودال آپدیت حین اجرای سوییچ یا همگام‌سازی (فقط چراغ قرمز هدر روشن می‌شود).
+  - اصلاح متن پرسش در `UpdateDialog` وقتی `canAutoInstall` برابر `false` است، و نگه داشتن `Enabled = _canAutoInstall` در `ResetUiAfterFailure`.
+- **بهبود ظاهری دکمهٔ وضعیت آپدیت (`src/Theme.cs` و `src/MainForm.cs`):**
+  - حفظ ته‌رنگ سبز/قرمز/زرد دکمه در حالت hover، و افزایش سقف عرض پویا از `138px` به `168px` برای سازگاری با شماره‌نسخه‌های طولانی آینده.
+
 ## [1.19.2] - 2026-12-21
 
 ### Changed
