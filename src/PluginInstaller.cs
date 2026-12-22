@@ -12,7 +12,10 @@ namespace AntigravitySwitcher
 
         public static string GetPluginDir()
         {
-            return GetPluginDirForHome(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(home))
+                throw new InvalidOperationException("UserProfile directory is unavailable.");
+            return GetPluginDirForHome(home);
         }
 
         public static string GetPluginDirForHome(string userProfileDir)
@@ -35,6 +38,18 @@ namespace AntigravitySwitcher
         {
             if (string.IsNullOrWhiteSpace(switcherExePath) || !File.Exists(switcherExePath))
                 throw new FileNotFoundException(I18n.T("فایل اجرایی Antigravity Switcher.exe پیدا نشد.", "Antigravity Switcher.exe was not found."));
+            string exeNormalized = Path.GetFullPath(switcherExePath);
+            if (!string.Equals(Path.GetFileName(exeNormalized), "Antigravity Switcher.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(I18n.T(
+                    "برای نصب پلاگین داخل Antigravity، نام فایل اجرایی باید «Antigravity Switcher.exe» باشد.",
+                    "To install the Antigravity plugin, the executable must be named \"Antigravity Switcher.exe\"."
+                ));
+            }
+            if (Directory.Exists(pluginDir) && ProfileStore.ContainsReparsePoint(pluginDir))
+            {
+                throw new InvalidOperationException("Refusing to write into a symbolic link or junction plugin directory.");
+            }
 
             string assetsDir = Path.Combine(pluginDir, "assets");
             string skillDir = Path.Combine(pluginDir, "skills", "account-switcher");
@@ -66,7 +81,6 @@ namespace AntigravitySwitcher
             WriteUtf8NoBomAtomic(Path.Combine(pluginDir, "mcp_config.json"), mcpConfigJson);
 
             // 3. Write launcher-config.json pointing to this standalone .exe
-            string exeNormalized = Path.GetFullPath(switcherExePath);
             string launcherCfg = "{\n" +
                 "  \"switcherExePath\": " + serializer.Serialize(exeNormalized) + "\n" +
                 "}\n";
@@ -76,6 +90,8 @@ namespace AntigravitySwitcher
         public static void Uninstall()
         {
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(home))
+                throw new InvalidOperationException("UserProfile directory is unavailable.");
             UninstallFrom(GetPluginDirForHome(home), Path.Combine(home, ".gemini", "config", "plugins"));
         }
 
@@ -85,17 +101,19 @@ namespace AntigravitySwitcher
                 throw new InvalidOperationException("Unexpected plugin directory path.");
             if (!Directory.Exists(pluginDir)) return;
 
-            // Real safety invariant: target must be strictly <expectedPluginsRoot>\account-switcher and not a reparse point
-            string fullRoot = Path.GetFullPath(expectedPluginsRoot).TrimEnd(Path.DirectorySeparatorChar);
-            string expectedFull = Path.Combine(fullRoot, PluginDirName);
+            // Real safety invariant: target must be strictly <expectedPluginsRoot>\account-switcher and contain no reparse points
+            string rootAbs = Path.GetFullPath(expectedPluginsRoot);
+            string rootWithSep = rootAbs.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                ? rootAbs
+                : rootAbs + Path.DirectorySeparatorChar;
+            string expectedFull = Path.Combine(rootWithSep, PluginDirName);
             string fullTarget = Path.GetFullPath(pluginDir).TrimEnd(Path.DirectorySeparatorChar);
             if (!string.Equals(fullTarget, expectedFull, StringComparison.OrdinalIgnoreCase) ||
-                !fullTarget.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                !fullTarget.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException("Unexpected plugin directory path.");
             }
-            FileAttributes attrs = File.GetAttributes(fullTarget);
-            if ((attrs & FileAttributes.ReparsePoint) != 0)
+            if (ProfileStore.ContainsReparsePoint(fullTarget))
             {
                 throw new InvalidOperationException("Refusing to delete a symbolic link or junction plugin directory.");
             }
@@ -125,14 +143,32 @@ namespace AntigravitySwitcher
             string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.WriteAllText(tmp, content, new UTF8Encoding(false));
-                if (File.Exists(path))
+                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var sw = new StreamWriter(fs, new UTF8Encoding(false)))
                 {
-                    File.Replace(tmp, path, null, true);
+                    sw.Write(content);
+                    sw.Flush();
+                    fs.Flush(true);
                 }
-                else
+                for (int attempt = 0; ; attempt++)
                 {
-                    File.Move(tmp, path);
+                    try
+                    {
+                        if (File.Exists(path))
+                        {
+                            File.Replace(tmp, path, null, true);
+                        }
+                        else
+                        {
+                            File.Move(tmp, path);
+                        }
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (attempt >= 4) throw;
+                        System.Threading.Thread.Sleep(50 * (attempt + 1));
+                    }
                 }
             }
             catch

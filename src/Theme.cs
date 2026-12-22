@@ -181,6 +181,8 @@ namespace AntigravitySwitcher
             }
         }
 
+        private static readonly object FontsLock = new object();
+        private static readonly Dictionary<string, Font> FontCache = new Dictionary<string, Font>(StringComparer.OrdinalIgnoreCase);
         private static bool _fontsInitialized;
         private static string _uiFontFamily = "Segoe UI";
         private static readonly PrivateFontCollection _pfc = new PrivateFontCollection();
@@ -198,6 +200,41 @@ namespace AntigravitySwitcher
             {
                 EnsureFontsLoaded();
                 return _uiFontFamily;
+            }
+        }
+
+        /// <summary>
+        /// Returns a cached process-lifetime Font for control/menu assignments (NEVER dispose it).
+        /// Use CreateFont when the caller owns and disposes the Font via using(...).
+        /// </summary>
+        public static Font GetCachedFont(float size, FontStyle style)
+        {
+            EnsureFontsLoaded();
+            string key = _uiFontFamily + "|" + size.ToString("0.###", CultureInfo.InvariantCulture) + "|" + ((int)style);
+            lock (FontsLock)
+            {
+                Font cached;
+                if (FontCache.TryGetValue(key, out cached)) return cached;
+                Font created = CreateFont(size, style);
+                FontCache[key] = created;
+                return created;
+            }
+        }
+
+        /// <summary>
+        /// Returns a cached process-lifetime mono/Latin UI Font for control/menu assignments (NEVER dispose it).
+        /// Use CreateMonoFont when the caller owns and disposes the Font via using(...).
+        /// </summary>
+        public static Font GetCachedMonoFont(float size, FontStyle style)
+        {
+            string key = "MONO|" + size.ToString("0.###", CultureInfo.InvariantCulture) + "|" + ((int)style);
+            lock (FontsLock)
+            {
+                Font cached;
+                if (FontCache.TryGetValue(key, out cached)) return cached;
+                Font created = CreateMonoFont(size, style);
+                FontCache[key] = created;
+                return created;
             }
         }
 
@@ -228,82 +265,92 @@ namespace AntigravitySwitcher
 
         public static void EnsureFontsLoaded()
         {
-            if (_fontsInitialized) return;
-            _fontsInitialized = true;
-
-            try
+            lock (FontsLock)
             {
-                // 1. Try loading embedded Vazirmatn TTF resources into process memory (both GDI and GDI+)
-                string[] resourceNames = new string[]
-                {
-                    "Vazirmatn-Regular.ttf",
-                    "Vazirmatn-Medium.ttf",
-                    "Vazirmatn-SemiBold.ttf",
-                    "Vazirmatn-Bold.ttf"
-                };
+                if (_fontsInitialized) return;
+                _fontsInitialized = true;
 
-                Assembly asm = Assembly.GetExecutingAssembly();
-                bool loadedAny = false;
-                foreach (string res in resourceNames)
+                try
                 {
-                    using (Stream stream = asm.GetManifestResourceStream(res))
+                    // 1. Try loading embedded Vazirmatn TTF resources into process memory (both GDI and GDI+)
+                    string[] resourceNames = new string[]
                     {
-                        if (stream == null) continue;
-                        byte[] data = new byte[stream.Length];
-                        int read = 0;
-                        while (read < data.Length)
-                        {
-                            int n = stream.Read(data, read, data.Length - read);
-                            if (n <= 0) break;
-                            read += n;
-                        }
-                        if (data.Length == 0) continue;
+                        "Vazirmatn-Regular.ttf",
+                        "Vazirmatn-Medium.ttf",
+                        "Vazirmatn-SemiBold.ttf",
+                        "Vazirmatn-Bold.ttf"
+                    };
 
-                        IntPtr mem = Marshal.AllocCoTaskMem(data.Length);
-                        Marshal.Copy(data, 0, mem, data.Length);
-                        uint dummy = 0;
-                        IntPtr handle = AddFontMemResourceEx(mem, (uint)data.Length, IntPtr.Zero, ref dummy);
-                        if (handle != IntPtr.Zero)
-                        {
-                            _fontHandles.Add(handle);
-                        }
-                        _pfc.AddMemoryFont(mem, data.Length);
-                        loadedAny = true;
-                        // Intentionally keep mem allocated for lifetime of process for GDI+ PrivateFontCollection
-                    }
-                }
-
-                if (loadedAny && _pfc.Families.Length > 0)
-                {
-                    _uiFontFamily = _pfc.Families[0].Name;
-                    return;
-                }
-            }
-            catch
-            {
-            }
-
-            // 2. Fallback to system-installed Vazirmatn (or Segoe UI)
-            try
-            {
-                using (var installed = new InstalledFontCollection())
-                {
-                    foreach (FontFamily fam in installed.Families)
+                    Assembly asm = Assembly.GetExecutingAssembly();
+                    bool loadedAny = false;
+                    foreach (string res in resourceNames)
                     {
-                        if (string.Equals(fam.Name, "Vazirmatn", StringComparison.OrdinalIgnoreCase) ||
-                            fam.Name.StartsWith("Vazir", StringComparison.OrdinalIgnoreCase))
+                        using (Stream stream = asm.GetManifestResourceStream(res))
                         {
-                            _uiFontFamily = fam.Name;
-                            return;
+                            if (stream == null) continue;
+                            byte[] data = new byte[stream.Length];
+                            int read = 0;
+                            while (read < data.Length)
+                            {
+                                int n = stream.Read(data, read, data.Length - read);
+                                if (n <= 0) break;
+                                read += n;
+                            }
+                            if (data.Length == 0) continue;
+
+                            IntPtr mem = Marshal.AllocCoTaskMem(data.Length);
+                            try
+                            {
+                                Marshal.Copy(data, 0, mem, data.Length);
+                                uint dummy = 0;
+                                IntPtr handle = AddFontMemResourceEx(mem, (uint)data.Length, IntPtr.Zero, ref dummy);
+                                if (handle != IntPtr.Zero)
+                                {
+                                    _fontHandles.Add(handle);
+                                }
+                                _pfc.AddMemoryFont(mem, data.Length);
+                                loadedAny = true;
+                                // Intentionally keep mem allocated for lifetime of process for GDI+ PrivateFontCollection
+                            }
+                            catch
+                            {
+                                Marshal.FreeCoTaskMem(mem);
+                            }
                         }
                     }
-                }
-            }
-            catch
-            {
-            }
 
-            _uiFontFamily = "Segoe UI";
+                    if (loadedAny && _pfc.Families.Length > 0)
+                    {
+                        _uiFontFamily = _pfc.Families[0].Name;
+                        return;
+                    }
+                }
+                catch
+                {
+                }
+
+                // 2. Fallback to system-installed Vazirmatn (or Segoe UI)
+                try
+                {
+                    using (var installed = new InstalledFontCollection())
+                    {
+                        foreach (FontFamily fam in installed.Families)
+                        {
+                            if (string.Equals(fam.Name, "Vazirmatn", StringComparison.OrdinalIgnoreCase) ||
+                                fam.Name.StartsWith("Vazir", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _uiFontFamily = fam.Name;
+                                return;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+
+                _uiFontFamily = "Segoe UI";
+            }
         }
 
         public static void ApplyDarkTitleBar(Form form)
@@ -428,17 +475,20 @@ namespace AntigravitySwitcher
             if (!DateTime.TryParse(isoUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out dtUtc))
                 return "";
 
+            DateTime nowUtc = DateTime.UtcNow;
+            DateTime nowLocalDate = nowUtc.ToLocalTime().Date;
             DateTime local = dtUtc.ToLocalTime();
-            TimeSpan diff = DateTime.UtcNow - dtUtc;
+            TimeSpan diff = nowUtc - dtUtc;
+            if (diff.TotalSeconds < -60) return local.ToString("yyyy/MM/dd HH:mm", CultureInfo.InvariantCulture);
             if (diff.TotalMinutes < 1) return I18n.T("همین الان", "Just now");
             if (diff.TotalMinutes < 60)
             {
                 int mins = (int)diff.TotalMinutes;
                 return I18n.IsEnglish ? (mins + "m ago") : (mins + " دقیقه پیش");
             }
-            if (diff.TotalHours < 24 && local.Date == DateTime.Now.Date)
+            if (diff.TotalHours < 24 && local.Date == nowLocalDate)
                 return I18n.T("امروز ", "Today ") + local.ToString("HH:mm", CultureInfo.InvariantCulture);
-            if ((DateTime.Now.Date - local.Date).TotalDays == 1)
+            if ((nowLocalDate - local.Date).TotalDays == 1)
                 return I18n.T("دیروز ", "Yesterday ") + local.ToString("HH:mm", CultureInfo.InvariantCulture);
             return local.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture);
         }
@@ -562,31 +612,33 @@ namespace AntigravitySwitcher
             float cy = bounds.Y + bounds.Height / 2f;
             float r = Math.Min(bounds.Width, bounds.Height) * 0.36f;
 
+            if (icon == SelectIcon.Moon)
+            {
+                using (var gp = new GraphicsPath())
+                {
+                    float d = r * 2.0f;
+                    gp.AddEllipse(cx - r, cy - r, d, d);
+                    using (var clipRegion = new Region(gp))
+                    using (var cut = new GraphicsPath())
+                    {
+                        cut.AddEllipse(cx - r * 0.15f, cy - r * 1.1f, d * 0.85f, d * 0.85f);
+                        clipRegion.Exclude(cut);
+                        using (var b = new SolidBrush(color))
+                        {
+                            g.FillRegion(b, clipRegion);
+                        }
+                    }
+                }
+                return;
+            }
+
             using (var pen = new Pen(color, 1.55f))
             {
                 pen.StartCap = LineCap.Round;
                 pen.EndCap = LineCap.Round;
                 pen.LineJoin = LineJoin.Round;
 
-                if (icon == SelectIcon.Moon)
-                {
-                    using (var gp = new GraphicsPath())
-                    {
-                        float d = r * 2.0f;
-                        gp.AddEllipse(cx - r, cy - r, d, d);
-                        using (var clipRegion = new Region(gp))
-                        using (var cut = new GraphicsPath())
-                        {
-                            cut.AddEllipse(cx - r * 0.15f, cy - r * 1.1f, d * 0.85f, d * 0.85f);
-                            clipRegion.Exclude(cut);
-                            using (var b = new SolidBrush(color))
-                            {
-                                g.FillRegion(b, clipRegion);
-                            }
-                        }
-                    }
-                }
-                else if (icon == SelectIcon.Sun)
+                if (icon == SelectIcon.Sun)
                 {
                     float cr = r * 0.56f;
                     g.DrawEllipse(pen, cx - cr, cy - cr, cr * 2f, cr * 2f);
@@ -968,12 +1020,31 @@ namespace AntigravitySwitcher
                                     TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
             if (_isRtl) flags |= TextFormatFlags.RightToLeft;
 
-            TextRenderer.DrawText(g, Text, Font, ClientRectangle, text, flags);
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, text, flags | TextFormatFlags.NoPrefix);
         }
     }
 
     internal sealed class ModernToggle : Control
     {
+        private sealed class ToggleAccessibleObject : ControlAccessibleObject
+        {
+            private readonly ModernToggle _owner;
+            public ToggleAccessibleObject(ModernToggle owner) : base(owner) { _owner = owner; }
+            public override AccessibleStates State
+            {
+                get
+                {
+                    AccessibleStates st = base.State;
+                    if (_owner._checked) st |= AccessibleStates.Checked;
+                    return st;
+                }
+            }
+        }
+
+        protected override AccessibleObject CreateAccessibilityInstance()
+        {
+            return new ToggleAccessibleObject(this);
+        }
         private bool _checked;
         public event EventHandler CheckedChanged;
 

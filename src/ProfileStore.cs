@@ -93,6 +93,49 @@ namespace AntigravitySwitcher
             }
         }
 
+        private enum LoadStatus { Ok, Missing, IoError, Corrupt }
+
+        private static readonly HashSet<string> ReservedDeviceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        };
+
+        /// <summary>
+        /// Strictly read-only load (never writes profiles.json or .bak). Used by --list / --status.
+        /// </summary>
+        public SwitcherConfig LoadReadOnly(out string warningMessage)
+        {
+            warningMessage = null;
+            lock (_syncRoot)
+            {
+                LoadStatus mainStatus;
+                SwitcherConfig config = TryLoadFile(_configPath, out mainStatus);
+                if (mainStatus == LoadStatus.Ok && config != null) return Normalize(config);
+
+                LoadStatus bakStatus;
+                SwitcherConfig recovered = TryLoadFile(_backupPath, out bakStatus);
+                if (bakStatus == LoadStatus.Ok && recovered != null)
+                {
+                    warningMessage = I18n.T(
+                        "فایل تنظیمات اصلی در دسترس نبود و موقتاً از نسخهٔ پشتیبان خوانده شد.",
+                        "Main config file could not be read; temporarily reading from backup."
+                    );
+                    return Normalize(recovered);
+                }
+
+                if (mainStatus == LoadStatus.IoError || bakStatus == LoadStatus.IoError)
+                {
+                    warningMessage = I18n.T(
+                        "فایل تنظیمات به‌صورت موقت قفل یا غیرقابل خواندن است.",
+                        "Config file is temporarily locked or unreadable."
+                    );
+                }
+                return CreateDefaultConfig();
+            }
+        }
+
         public SwitcherConfig Load(out string warningMessage)
         {
             warningMessage = null;
@@ -100,52 +143,82 @@ namespace AntigravitySwitcher
             {
                 EnsureDirectories();
 
-                if (!File.Exists(_configPath))
+                LoadStatus mainStatus;
+                SwitcherConfig config = TryLoadFile(_configPath, out mainStatus);
+                if (mainStatus == LoadStatus.Ok && config != null)
                 {
-                    if (File.Exists(_backupPath))
-                    {
-                        SwitcherConfig recovered = TryLoadFile(_backupPath);
-                        if (recovered != null)
-                        {
-                            warningMessage = I18n.T(
-                                "فایل تنظیمات اصلی پیدا نشد و از نسخهٔ پشتیبان بازیابی شد.",
-                                "Main config file was missing and has been restored from backup."
-                            );
-                            SaveAtomic(recovered);
-                            return Normalize(recovered);
-                        }
-                    }
-                    SwitcherConfig fresh = CreateDefaultConfig();
-                    SaveAtomic(fresh);
-                    return fresh;
+                    return Normalize(config);
                 }
 
-                SwitcherConfig config = TryLoadFile(_configPath);
-                if (config == null)
+                // Never overwrite profiles.json or .bak on transient IO / access-denied errors!
+                if (mainStatus == LoadStatus.IoError)
                 {
-                    SwitcherConfig recovered = TryLoadFile(_backupPath);
-                    if (recovered != null)
+                    LoadStatus bakStatusOnIo;
+                    SwitcherConfig bakOnIo = TryLoadFile(_backupPath, out bakStatusOnIo);
+                    warningMessage = I18n.T(
+                        "فایل تنظیمات اصلی موقتاً قفل یا غیرقابل خواندن است؛ برای جلوگیری از آسیب به داده، هیچ فایلی بازنویسی نشد.",
+                        "Main config file is temporarily locked or unreadable; no files were overwritten to preserve your data."
+                    );
+                    return (bakStatusOnIo == LoadStatus.Ok && bakOnIo != null) ? Normalize(bakOnIo) : CreateDefaultConfig();
+                }
+
+                LoadStatus bakStatus;
+                SwitcherConfig recovered = TryLoadFile(_backupPath, out bakStatus);
+                if (bakStatus == LoadStatus.Ok && recovered != null)
+                {
+                    if (mainStatus == LoadStatus.Corrupt)
                     {
+                        PreserveCorruptCopy(_configPath);
                         warningMessage = I18n.T(
                             "فایل تنظیمات آسیب دیده بود و از آخرین نسخهٔ پشتیبان بازیابی شد.",
                             "Config file was corrupted and has been restored from the latest backup."
                         );
-                        SaveAtomic(recovered);
-                        return Normalize(recovered);
                     }
+                    else
+                    {
+                        warningMessage = I18n.T(
+                            "فایل تنظیمات اصلی پیدا نشد و از نسخهٔ پشتیبان بازیابی شد.",
+                            "Main config file was missing and has been restored from backup."
+                        );
+                    }
+                    // Keep the valid backup file intact (do NOT replace .bak with the corrupt _configPath!)
+                    SaveAtomicCore(recovered, false);
+                    return Normalize(recovered);
+                }
 
-                    string corruptCopy = _configPath + ".corrupt." + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
-                    try { File.Copy(_configPath, corruptCopy, true); } catch { }
+                if (bakStatus == LoadStatus.IoError)
+                {
+                    warningMessage = I18n.T(
+                        "نسخهٔ پشتیبان تنظیمات موقتاً قفل یا غیرقابل خواندن است؛ برای حفظ اطلاعات، تنظیمات بازنشانی نشد.",
+                        "Backup config file is temporarily locked or unreadable; configuration was not reset."
+                    );
+                    return CreateDefaultConfig();
+                }
+
+                if (mainStatus == LoadStatus.Corrupt)
+                {
+                    PreserveCorruptCopy(_configPath);
                     warningMessage = I18n.T(
                         "فایل تنظیمات قابل خواندن نبود و یک تنظیمات پیش‌فرض جدید ساخته شد.",
                         "Config file could not be read and a fresh default configuration was created."
                     );
-                    SwitcherConfig fresh = CreateDefaultConfig();
-                    SaveAtomic(fresh);
-                    return fresh;
                 }
+                SwitcherConfig fresh = CreateDefaultConfig();
+                SaveAtomic(fresh);
+                return fresh;
+            }
+        }
 
-                return Normalize(config);
+        private static void PreserveCorruptCopy(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                string corruptCopy = path + ".corrupt." + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+                File.Copy(path, corruptCopy, true);
+            }
+            catch
+            {
             }
         }
 
@@ -172,7 +245,8 @@ namespace AntigravitySwitcher
             using (FileLockHandle lockHandle = ProcessGuard.AcquireLock(_lockPath, lockTimeoutMs))
             {
                 if (lockHandle == null) return false;
-                SwitcherConfig latest = TryReloadExisting() ?? config;
+                SwitcherConfig latest = TryReloadExisting();
+                if (latest == null) return false;
                 lock (_syncRoot)
                 {
                     Dictionary<string, string> verifiedUpdates = DetectAccountEmailUpdates(latest, defaultSystemDataDir);
@@ -366,21 +440,67 @@ namespace AntigravitySwitcher
 
         private SwitcherConfig TryLoadFile(string path)
         {
-            if (!File.Exists(path)) return null;
-            try
+            LoadStatus status;
+            return TryLoadFile(path, out status);
+        }
+
+        private SwitcherConfig TryLoadFile(string path, out LoadStatus status)
+        {
+            if (!File.Exists(path))
             {
-                string json = File.ReadAllText(path, Encoding.UTF8);
-                if (string.IsNullOrWhiteSpace(json)) return null;
-                SwitcherConfig cfg = _serializer.Deserialize<SwitcherConfig>(json);
-                return cfg;
-            }
-            catch
-            {
+                status = LoadStatus.Missing;
                 return null;
             }
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    string json = File.ReadAllText(path, Encoding.UTF8);
+                    if (string.IsNullOrWhiteSpace(json))
+                    {
+                        status = LoadStatus.Corrupt;
+                        return null;
+                    }
+                    SwitcherConfig cfg = _serializer.Deserialize<SwitcherConfig>(json);
+                    status = cfg != null ? LoadStatus.Ok : LoadStatus.Corrupt;
+                    return cfg;
+                }
+                catch (IOException)
+                {
+                    if (attempt < 2)
+                    {
+                        System.Threading.Thread.Sleep(50 * (attempt + 1));
+                        continue;
+                    }
+                    status = LoadStatus.IoError;
+                    return null;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt < 2)
+                    {
+                        System.Threading.Thread.Sleep(50 * (attempt + 1));
+                        continue;
+                    }
+                    status = LoadStatus.IoError;
+                    return null;
+                }
+                catch
+                {
+                    status = LoadStatus.Corrupt;
+                    return null;
+                }
+            }
+            status = LoadStatus.IoError;
+            return null;
         }
 
         public void SaveAtomic(SwitcherConfig config)
+        {
+            SaveAtomicCore(config, true);
+        }
+
+        private void SaveAtomicCore(SwitcherConfig config, bool updateBackup)
         {
             if (config == null) throw new ArgumentNullException("config");
             lock (_syncRoot)
@@ -390,6 +510,7 @@ namespace AntigravitySwitcher
 
                 string json = PrettyPrintJson(_serializer.Serialize(config));
                 string tempPath = _configPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                bool movedMain = false;
 
                 try
                 {
@@ -407,13 +528,18 @@ namespace AntigravitySwitcher
                     {
                         try
                         {
-                            if (File.Exists(_configPath))
+                            if (!movedMain && File.Exists(_configPath))
                             {
-                                File.Replace(tempPath, _configPath, _backupPath, true);
+                                File.Replace(tempPath, _configPath, updateBackup ? _backupPath : null, true);
+                                movedMain = true;
                             }
-                            else
+                            else if (!movedMain)
                             {
                                 File.Move(tempPath, _configPath);
+                                movedMain = true;
+                            }
+                            if (updateBackup && movedMain && !File.Exists(_backupPath))
+                            {
                                 File.Copy(_configPath, _backupPath, true);
                             }
                             break;
@@ -428,7 +554,7 @@ namespace AntigravitySwitcher
                 }
                 catch
                 {
-                    TryDeleteFile(tempPath);
+                    if (!movedMain) TryDeleteFile(tempPath);
                     throw;
                 }
             }
@@ -465,6 +591,16 @@ namespace AntigravitySwitcher
 
         public ProfileItem AddBlankProfile(SwitcherConfig config)
         {
+            return AddBlankProfileCore(config, true);
+        }
+
+        internal ProfileItem AddBlankProfileNoSave(SwitcherConfig config)
+        {
+            return AddBlankProfileCore(config, false);
+        }
+
+        private ProfileItem AddBlankProfileCore(SwitcherConfig config, bool save)
+        {
             lock (_syncRoot)
             {
                 int nextNum = config.Profiles.Count + 1;
@@ -492,7 +628,7 @@ namespace AntigravitySwitcher
                 Directory.CreateDirectory(dir);
 
                 config.Profiles.Add(item);
-                SaveAtomic(config);
+                if (save) SaveAtomic(config);
                 return item;
             }
         }
@@ -535,6 +671,16 @@ namespace AntigravitySwitcher
 
         public void UpdateProfile(SwitcherConfig config, string id, string name, string description, string colorHex)
         {
+            UpdateProfileCore(config, id, name, description, colorHex, true);
+        }
+
+        internal void UpdateProfileNoSave(SwitcherConfig config, string id, string name, string description, string colorHex)
+        {
+            UpdateProfileCore(config, id, name, description, colorHex, false);
+        }
+
+        private void UpdateProfileCore(SwitcherConfig config, string id, string name, string description, string colorHex, bool save)
+        {
             lock (_syncRoot)
             {
                 ProfileItem item = FindById(config, id);
@@ -545,11 +691,21 @@ namespace AntigravitySwitcher
                 }
                 item.Description = (description ?? "").Trim();
                 if (IsValidHexColor(colorHex)) item.ColorHex = colorHex.Trim();
-                SaveAtomic(config);
+                if (save) SaveAtomic(config);
             }
         }
 
         public void RemoveProfileFromList(SwitcherConfig config, string id, bool deleteFolder)
+        {
+            RemoveProfileFromListCore(config, id, deleteFolder, true);
+        }
+
+        internal void RemoveProfileFromListNoSave(SwitcherConfig config, string id, bool deleteFolder)
+        {
+            RemoveProfileFromListCore(config, id, deleteFolder, false);
+        }
+
+        private void RemoveProfileFromListCore(SwitcherConfig config, string id, bool deleteFolder, bool save)
         {
             lock (_syncRoot)
             {
@@ -565,18 +721,36 @@ namespace AntigravitySwitcher
 
                 string dir = GetProfileDataDir(item);
                 config.Profiles.Remove(item);
-                SaveAtomic(config);
+                if (save) SaveAtomic(config);
 
                 if (deleteFolder && Directory.Exists(dir))
                 {
-                    // Safety check: only delete directories strictly inside _profilesDir
+                    // Safety check: only delete directories strictly inside _profilesDir, never following reparse points
                     string fullDir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar);
                     string fullRoot = Path.GetFullPath(_profilesDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                    if (fullDir.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+                    if (fullDir.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase) && !ContainsReparsePoint(fullDir))
                     {
                         Directory.Delete(fullDir, true);
                     }
                 }
+            }
+        }
+
+        internal static bool ContainsReparsePoint(string path)
+        {
+            try
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return true;
+                if (!Directory.Exists(path)) return false;
+                foreach (string sub in Directory.GetDirectories(path, "*", SearchOption.AllDirectories))
+                {
+                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) return true;
+                }
+                return false;
+            }
+            catch
+            {
+                return true;
             }
         }
 
@@ -601,6 +775,7 @@ namespace AntigravitySwitcher
                 if (slug.Length > 32) slug = slug.Substring(0, 32).Trim('-');
                 if (slug.Length == 0) slug = "profile-" + DateTime.UtcNow.ToString("HHmmss");
             }
+            if (ReservedDeviceNames.Contains(slug)) slug += "-p";
             return slug;
         }
 
@@ -608,6 +783,7 @@ namespace AntigravitySwitcher
         {
             string clean = Regex.Replace((id ?? "").Trim().ToLowerInvariant(), @"[^a-z0-9\-_]", "");
             if (string.IsNullOrEmpty(clean)) throw new ArgumentException(I18n.T("شناسهٔ پروفایل نامعتبر است.", "Invalid profile ID."));
+            if (ReservedDeviceNames.Contains(clean)) clean += "-p";
             return clean;
         }
 
@@ -652,14 +828,15 @@ namespace AntigravitySwitcher
             bool hasDefault = false;
             foreach (ProfileItem p in cfg.Profiles)
             {
-                if (string.IsNullOrWhiteSpace(p.Id))
+                string candidate = string.IsNullOrWhiteSpace(p.Id)
+                    ? "profile-" + Guid.NewGuid().ToString("N").Substring(0, 6)
+                    : Regex.Replace(p.Id.Trim().ToLowerInvariant(), @"[^a-z0-9\-_]", "");
+                if (string.IsNullOrEmpty(candidate))
                 {
-                    p.Id = "profile-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                    candidate = "profile-" + Guid.NewGuid().ToString("N").Substring(0, 6);
                 }
-                else
-                {
-                    p.Id = p.Id.Trim();
-                }
+                if (ReservedDeviceNames.Contains(candidate)) candidate += "-p";
+                p.Id = candidate;
 
                 if (seenIds.Contains(p.Id))
                 {

@@ -23,3 +23,11 @@ desktop.ini
 
 # Local assistant workspace data
 .workbuddy-ai/
+
+# Release signing private keys (NEVER commit)
+*.private.xml
+*-private.xml
+release-signing-private*
+*.pfx
+*.p12
+*.snk

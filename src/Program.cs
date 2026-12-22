@@ -18,8 +18,77 @@ namespace AntigravitySwitcher
 
         public const string ShowWindowEventName = "Local\\AntigravitySwitcher.ShowWindow";
         private const string LogMutexName = "Local\\AntigravitySwitcher.LogLock";
+        private const string SwitchJournalFileName = "switch.pending.dpapi";
         private const long MaxLogBytes = 256 * 1024;
+        private static readonly int CurrentPid = GetCurrentPidSafe();
         internal static string LogDirectoryOverride { get; set; }
+
+        private static int GetCurrentPidSafe()
+        {
+            using (System.Diagnostics.Process self = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                return self.Id;
+            }
+        }
+
+        private static void EnsureUtf8Console()
+        {
+            try { Console.OutputEncoding = new System.Text.UTF8Encoding(false); } catch { }
+        }
+
+        internal static string GetSwitchJournalPath(ProfileStore store)
+        {
+            return Path.Combine(store.RootDir, SwitchJournalFileName);
+        }
+
+        internal static bool HasPendingSwitchJournal(ProfileStore store)
+        {
+            return store != null && File.Exists(GetSwitchJournalPath(store));
+        }
+
+        internal static bool RecoverPendingSwitch(ProfileStore store)
+        {
+            if (store == null || !HasPendingSwitchJournal(store)) return false;
+            using (FileLockHandle lockHandle = ProcessGuard.AcquireLock(store.LockPath, 5000))
+            {
+                if (lockHandle == null) return false;
+                return RecoverPendingSwitchUnderLock(store);
+            }
+        }
+
+        internal static bool RecoverPendingSwitchUnderLock(ProfileStore store)
+        {
+            string journalPath = GetSwitchJournalPath(store);
+            if (!File.Exists(journalPath)) return false;
+            System.Collections.Generic.List<CredentialEntry> entries = null;
+            try
+            {
+                entries = CredentialVault.LoadSnapshotFile(journalPath);
+                CredentialVault.ApplyLiveCredentials(entries);
+                for (int attempt = 0; attempt < 4 && File.Exists(journalPath); attempt++)
+                {
+                    try { File.Delete(journalPath); break; }
+                    catch (IOException) { if (attempt < 3) Thread.Sleep(50 * (attempt + 1)); }
+                    catch (UnauthorizedAccessException) { if (attempt < 3) Thread.Sleep(50 * (attempt + 1)); }
+                }
+                if (File.Exists(journalPath))
+                {
+                    LogStep("SwitchJournal RECOVERY FAILED: could not delete journal");
+                    return false;
+                }
+                LogStep("SwitchJournal RECOVERED from pending journal");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LogStep("SwitchJournal RECOVERY FAILED: " + ex.GetType().Name + ": " + ex.Message);
+                return false;
+            }
+            finally
+            {
+                CredentialVault.ClearEntriesInMemory(entries);
+            }
+        }
 
         public static void LogStep(string step)
         {
@@ -27,6 +96,7 @@ namespace AntigravitySwitcher
             bool acquired = false;
             FileStream lockFileStream = null;
             string lockFilePath = null;
+            string lockToken = null;
             try
             {
                 string dir = string.IsNullOrWhiteSpace(LogDirectoryOverride)
@@ -42,22 +112,30 @@ namespace AntigravitySwitcher
                     if (!acquired) return;
                 }
 
-                // Coordinate with Node.js MCP plugin via shared switch.log.lock (clears stale >5s lock)
+                // Coordinate with Node.js MCP plugin via shared switch.log.lock (token-owned, clears stale >5s lock)
                 lockFilePath = Path.Combine(dir, "switch.log.lock");
+                lockToken = CurrentPid + "|" + Guid.NewGuid().ToString("N");
                 int attempts = 0;
                 while (attempts < 8 && lockFileStream == null)
                 {
                     try
                     {
-                        if (File.Exists(lockFilePath) && (DateTime.UtcNow - File.GetLastWriteTimeUtc(lockFilePath)).TotalMilliseconds > 5000)
-                        {
-                            try { File.Delete(lockFilePath); } catch { }
-                        }
                         lockFileStream = new FileStream(lockFilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                        byte[] tokBytes = System.Text.Encoding.UTF8.GetBytes(lockToken);
+                        lockFileStream.Write(tokBytes, 0, tokBytes.Length);
+                        lockFileStream.Flush();
                     }
                     catch (IOException)
                     {
                         attempts++;
+                        try
+                        {
+                            if (File.Exists(lockFilePath) && (DateTime.UtcNow - File.GetLastWriteTimeUtc(lockFilePath)).TotalMilliseconds > 5000)
+                            {
+                                File.Delete(lockFilePath);
+                            }
+                        }
+                        catch { }
                         Thread.Sleep(25);
                     }
                 }
@@ -66,12 +144,33 @@ namespace AntigravitySwitcher
                 if (lockFileStream != null && File.Exists(logPath) && new FileInfo(logPath).Length >= MaxLogBytes)
                 {
                     string oldPath = logPath + ".old";
-                    if (File.Exists(oldPath)) File.Delete(oldPath);
-                    File.Move(logPath, oldPath);
+                    string tmpOld = logPath + ".rot." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        File.Move(logPath, tmpOld);
+                        if (File.Exists(oldPath)) File.Replace(tmpOld, oldPath, null, true);
+                        else File.Move(tmpOld, oldPath);
+                    }
+                    catch
+                    {
+                        try { if (File.Exists(tmpOld) && !File.Exists(logPath)) File.Move(tmpOld, logPath); } catch { }
+                    }
                 }
                 string line = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture) +
-                    " [pid=" + System.Diagnostics.Process.GetCurrentProcess().Id + "] " + step + Environment.NewLine;
-                File.AppendAllText(logPath, line, System.Text.Encoding.UTF8);
+                    " [pid=" + CurrentPid + "] " + step + Environment.NewLine;
+                if (lockFileStream != null)
+                {
+                    File.AppendAllText(logPath, line, System.Text.Encoding.UTF8);
+                }
+                else
+                {
+                    // Last-resort direct append without rotating
+                    for (int a = 0; a < 2; a++)
+                    {
+                        try { File.AppendAllText(logPath, line, System.Text.Encoding.UTF8); break; }
+                        catch (IOException) { Thread.Sleep(15); }
+                    }
+                }
             }
             catch
             {
@@ -81,7 +180,18 @@ namespace AntigravitySwitcher
                 if (lockFileStream != null)
                 {
                     try { lockFileStream.Dispose(); } catch { }
-                    try { if (!string.IsNullOrEmpty(lockFilePath)) File.Delete(lockFilePath); } catch { }
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(lockFilePath) && File.Exists(lockFilePath))
+                        {
+                            string existing = File.ReadAllText(lockFilePath, System.Text.Encoding.UTF8);
+                            if (string.Equals(existing, lockToken, StringComparison.Ordinal))
+                            {
+                                File.Delete(lockFilePath);
+                            }
+                        }
+                    }
+                    catch { }
                 }
                 if (acquired && logMutex != null)
                 {
@@ -174,6 +284,7 @@ namespace AntigravitySwitcher
                 if (earlyCmd == "--version" || earlyCmd == "-v")
                 {
                     AttachConsole(-1);
+                    EnsureUtf8Console();
                     Console.WriteLine(GetAppVersion());
                     return 0;
                 }
@@ -181,6 +292,7 @@ namespace AntigravitySwitcher
                 if (earlyCmd == "--help" || earlyCmd == "-h")
                 {
                     AttachConsole(-1);
+                    EnsureUtf8Console();
                     PrintUsage();
                     return 0;
                 }
@@ -188,6 +300,7 @@ namespace AntigravitySwitcher
                 if (earlyCmd == "--install-plugin")
                 {
                     AttachConsole(-1);
+                    EnsureUtf8Console();
                     try
                     {
                         PluginInstaller.Install(Application.ExecutablePath);
@@ -204,6 +317,7 @@ namespace AntigravitySwitcher
                 if (earlyCmd == "--uninstall-plugin")
                 {
                     AttachConsole(-1);
+                    EnsureUtf8Console();
                     try
                     {
                         PluginInstaller.Uninstall();
@@ -219,9 +333,29 @@ namespace AntigravitySwitcher
             }
 
             var store = new ProfileStore();
-            QuotaService.RecoverPendingQuotaSwap(store);
+            string startupCmd = (args != null && args.Length > 0) ? args[0].Trim().ToLowerInvariant() : "";
+            bool isReadOnlyCli = startupCmd == "--list" || startupCmd == "--status";
             string warning;
-            SwitcherConfig config = store.Load(out warning);
+            SwitcherConfig config;
+            if (isReadOnlyCli)
+            {
+                config = store.LoadReadOnly(out warning);
+            }
+            else
+            {
+                RecoverPendingSwitch(store);
+                QuotaService.RecoverPendingQuotaSwap(store);
+                using (FileLockHandle initLock = ProcessGuard.AcquireLock(store.LockPath, 5000))
+                {
+                    config = initLock != null ? store.Load(out warning) : store.LoadReadOnly(out warning);
+                }
+            }
+
+            if (args != null && args.Length > 0)
+            {
+                AttachConsole(-1);
+                EnsureUtf8Console();
+            }
 
             Theme.EnsureFontsLoaded();
             I18n.SetLanguage(config.Language);
@@ -286,7 +420,7 @@ namespace AntigravitySwitcher
                 if (cmd == "--sync-quota")
                 {
                     AttachConsole(-1);
-                    string targetId = args.Length >= 2 ? args[1].Trim() : config.ActiveProfileId;
+                    string targetId = (args.Length >= 2 && !string.IsNullOrWhiteSpace(args[1])) ? args[1].Trim() : config.ActiveProfileId;
                     ProfileItem target = store.FindById(config, targetId);
                     if (target == null)
                     {
@@ -363,7 +497,7 @@ namespace AntigravitySwitcher
                         else
                         {
                             AttachConsole(-1);
-                            string badArg = args.Length > 3 ? args[3] : args[2];
+                            string badArg = args[2];
                             Console.WriteLine("ERROR: Unknown option: " + badArg);
                             PrintUsage();
                             return 1;
@@ -497,6 +631,7 @@ namespace AntigravitySwitcher
 
             // Prompt user OUTSIDE switcher.agylock so leaving the dialog open never stalls other operations
             bool alreadyActive = string.Equals(config.ActiveProfileId, target.Id, StringComparison.OrdinalIgnoreCase);
+            bool userConfirmedClose = false;
             RunningStatus preCheck = ProcessGuard.CheckRunning(exe);
             if (!silentPrompts && (preCheck.IsRunning || alwaysConfirm))
             {
@@ -550,6 +685,7 @@ namespace AntigravitySwitcher
                 }
             }
 
+            // Prompt flag: if Antigravity started between preCheck and lock acquisition, prompt before closing
             bool allowForceKill = false;
             while (true)
             {
@@ -569,7 +705,15 @@ namespace AntigravitySwitcher
                     }
                     LogStep("Lock acquired");
 
-                    // Recover any interrupted QuotaSwap before reading/saving live credentials
+                    // Recover any interrupted switch or QuotaSwap before reading/saving live credentials
+                    if (HasPendingSwitchJournal(store) && !RecoverPendingSwitchUnderLock(store))
+                    {
+                        errorMessage = I18n.T(
+                            "بازیابی جابه‌جایی نیمه‌تمام قبلی ناموفق بود. لطفاً پیش از سوییچ، وضعیت اکانت فعال خود را بررسی کنید.",
+                            "Failed to recover a previously interrupted switch. Please verify your active account before switching."
+                        );
+                        return false;
+                    }
                     if (QuotaService.HasPendingJournal(store) && !QuotaService.RecoverPendingQuotaSwapUnderLock(store))
                     {
                         errorMessage = I18n.T(
@@ -594,7 +738,12 @@ namespace AntigravitySwitcher
 
                     RunningStatus running = ProcessGuard.CheckRunning(exe);
                     LogStep("RunningStatus isRunning=" + running.IsRunning + " agy=" + running.AntigravityCount + " ls=" + running.LanguageServerCount);
-                    if (running.IsRunning)
+                    if (running.IsRunning && !preCheck.IsRunning && !silentPrompts && !alwaysConfirm && !userConfirmedClose)
+                    {
+                        // Antigravity started after preCheck; release lock and ask user before closing
+                        pendingForceCloseErr = "__NEED_CLOSE_CONFIRM__";
+                    }
+                    else if (running.IsRunning)
                     {
                         string closeErr;
                         LogStep(allowForceKill ? "Force closing..." : "Closing gracefully...");
@@ -625,6 +774,8 @@ namespace AntigravitySwitcher
                         System.Collections.Generic.List<CredentialEntry> liveSnapshot = null;
                         System.Collections.Generic.List<CredentialEntry> targetCreds = null;
                         bool credentialsModified = false;
+                        bool switchJournalWritten = false;
+                        string switchJournalPath = GetSwitchJournalPath(store);
 
                         try
                         {
@@ -645,6 +796,12 @@ namespace AntigravitySwitcher
 
                                 bool recovered;
                                 targetCreds = CredentialVault.LoadVault(targetVaultDir, out recovered);
+                                if (recovered) LogStep("Target vault recovered from backup target=" + target.Id);
+
+                                // Persist crash-recovery journal BEFORE mutating live Credential Manager
+                                CredentialVault.SaveSnapshotFileAtomic(switchJournalPath, liveSnapshot);
+                                switchJournalWritten = true;
+
                                 credentialsModified = true;
                                 CredentialVault.ApplyLiveCredentials(targetCreds);
                             }
@@ -652,6 +809,15 @@ namespace AntigravitySwitcher
                             config.ActiveProfileId = target.Id;
                             target.LastUsedAt = DateTime.UtcNow.ToString("o");
                             store.SaveAtomic(config);
+                            if (switchJournalWritten)
+                            {
+                                for (int attempt = 0; attempt < 4 && File.Exists(switchJournalPath); attempt++)
+                                {
+                                    try { File.Delete(switchJournalPath); break; }
+                                    catch (IOException) { if (attempt < 3) Thread.Sleep(50 * (attempt + 1)); }
+                                    catch (UnauthorizedAccessException) { if (attempt < 3) Thread.Sleep(50 * (attempt + 1)); }
+                                }
+                            }
                             LogStep("Config saved active=" + target.Id + "; launching Antigravity...");
 
                             Launcher.LaunchProfile(exe, store, target);
@@ -668,12 +834,20 @@ namespace AntigravitySwitcher
                                 {
                                     CredentialVault.ApplyLiveCredentials(liveSnapshot);
                                     LogStep("ROLLBACK credentials OK");
+                                    if (switchJournalWritten)
+                                    {
+                                        try { if (File.Exists(switchJournalPath)) File.Delete(switchJournalPath); } catch { }
+                                    }
                                 }
                                 catch (Exception rbEx)
                                 {
                                     rollbackOk = false;
                                     LogStep("ROLLBACK credentials FAILED: " + rbEx.GetType().Name + ": " + rbEx.Message);
                                 }
+                            }
+                            else if (switchJournalWritten)
+                            {
+                                try { if (File.Exists(switchJournalPath)) File.Delete(switchJournalPath); } catch { }
                             }
 
                             config.ActiveProfileId = previousActiveId;
@@ -715,7 +889,29 @@ namespace AntigravitySwitcher
                     }
                 }
 
-                // Lock is released BEFORE showing the Force Close confirmation dialog
+                // Lock is released BEFORE showing confirmation dialogs
+                if (pendingForceCloseErr == "__NEED_CLOSE_CONFIRM__")
+                {
+                    bool closeNow = askConfirm(
+                        I18n.T("بستن امن Antigravity", "Safe Restart Required"),
+                        I18n.T(
+                            "برنامهٔ Antigravity هم‌زمان باز شده است. برای جابه‌جایی اکانت، ابتدا آن را می‌بندیم و سپس دوباره اجرا می‌کنیم. ادامه می‌دهید؟",
+                            "Antigravity was launched in the meantime. It must be closed and restarted to switch accounts. Continue?"
+                        ),
+                        ModernDialogKind.Question,
+                        I18n.T("بستن و سوییچ", "Close & Switch"),
+                        I18n.T("انصراف", "Cancel"),
+                        false
+                    );
+                    if (!closeNow)
+                    {
+                        LogStep("User cancelled late close confirm");
+                        return false;
+                    }
+                    userConfirmedClose = true;
+                    continue;
+                }
+
                 bool forceConfirmed = askConfirm(
                     I18n.T("بستن اجباری", "Force Close"),
                     pendingForceCloseErr + I18n.T(

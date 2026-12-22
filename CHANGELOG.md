@@ -3,15 +3,34 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [1.21.1] - 2026-12-21
+## [1.22.0] - 2026-12-22
+
+### Security
+- **ایزوله‌سازی کامل متغیرهای محیطی پردازهٔ فرزند (`src/NativeProcess.cs`):** جایگزینی جهش موقت محیط والد (`ProcessEnvLock`) با بلوک محیط Unicode مستقل و `CreateProcessW` (`CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW`)، به‌همراه Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)، خواندن محدود stdout/stderr سازگار با `.NET 4.0`، و استفاده از مسیر مطلق `powershell.exe` و `taskkill.exe`.
+- **سخت‌گیری در به‌روزرسانی خودکار و امضای دیجیتال مستقل (`src/UpdateChecker.cs`، `src/Dialogs.cs`، `scripts/init-signing-key.ps1`، `scripts/sign-release.ps1`):** افزودن راستی‌آزمایی اجباری امضای مستقل **RSA-3072 / SHA-256** (`SHA256SUMS.txt.sig`) با کلید عمومی پین‌شده (`PinnedReleasePublicKeyXml`) روی بایت‌های خام `SHA256SUMS.txt` پیش از دانلود/اجرای فایل اجرایی، به‌همراه اسکریپت‌های ساخت کلید آفلاین و امضای انتشار (`build-release.ps1 -Sign`) و مسدودسازی پسوندهای کلید خصوصی در `.gitignore`؛ بازنویسی اسکریپت جایگزینی نسخهٔ پرتابل با `$ErrorActionPreference = 'Stop'`، اعتبارسنجی SHA-256 قبل از جابه‌جایی، rollback ایمن، انتقال مسیرها از طریق متغیر محیطی، پوشش نقل‌قول‌های Unicode، پوشهٔ staging اختصاصی با ACL محدود به مالک/SYSTEM/Admins، غیرفعال‌کردن ریدایرکت خودکار با بررسی هر hop و authority/URL، رد پیش‌نسخه‌ها و draftها، رد هش‌های تکراری متناقض، بررسی غیرمسدودکنندهٔ امضای Authenticode با `WinVerifyTrust` و رفع race لغو دانلود.
+- **مقابله با جابه‌جایی ناخواسته و نشت نشست (`src/LanguageServerQuota.cs`، `src/Program.cs`، `src/QuotaService.cs`، `src/ProcessGuard.cs`، `src/ProfileStore.cs`، `src/CredentialVault.cs`):**
+  - مسدودسازی تکیه‌بر `app_storage.json` پیش‌فرض هنگام فعال بودن `QuotaSwap` یا وجود `switch.pending.dpapi` / `quotaswap.marker`.
+  - افزودن ژورنال بازیابی کرش `switch.pending.dpapi` برای سوییچ اکانت، تفکیک `Missing`/`IoError`/`Corrupt` در `LoadStatus` بدون بازنویسی `.bak` سالم هنگام بازیابی، و حالت فقط‌خواندنی `LoadReadOnly()` برای `--list`/`--status`.
+  - نوشتن اتمی و بازخوانی/تأیید `quotaswap.marker` پیش از تغییر وضعیت درون‌حافظه، نگهداری قفل لاگ توکن‌محور و چرخش اتمی لاگ بدون حذف پیش‌دستانهٔ `.old`.
+  - ردیابی `TrackedProcess` (PID + زمان شروع UTC + نام پردازه) پیش از `CloseMainWindow`/`Kill`، استفاده از `GetLongPathNameW` در مرز دایرکتوری و بررسی reparse point پیش از حذف بازگشتی.
+  - تشخیص صحیح `ERROR_NOT_FOUND` در `CredReadW` و کنترل دقیق طول blob در `DeserializeEntries`.
+- **سخت‌گیری در پلاگین MCP و نصاب (`plugin/mcp_server.js`، `src/PluginInstaller.cs`، `installer/AntigravitySwitcher.iss`):** انتقال آرگومان‌ها از طریق متغیر محیطی به PowerShell، اعتبارسنجی JSON-RPC و سقف `1 MiB` برای stdin، رد symlink/UNC، CSP سخت‌گیرانه و بررسی `ev.source !== window.parent` در پنل، بررسی `isError` و نمایش هشدارهای `Skipped:` و هشدار همگام‌سازی حین باز بودن Antigravity، اجرای `Antigravity Switcher.exe` با بررسی نام دقیق فایل در `PluginInstaller`، حذف `PrivilegesRequiredOverridesAllowed=dialog` برای نصب تماماً per-user و مشروط‌کردن اجرای مجدد بی‌صدا به `/RELAUNCH=1`.
 
 ### Fixed
-- **شکست روش B وقتی Antigravity با پروفایل دیگری (مثلاً `default` از منوی Start) ولی با همان اکانت اجرا می‌شود:** پیش‌تر تطابق فقط با دایرکتوری `--user-data-dir` انجام می‌شد؛ اگر پروفایل فعال `account-3` (ایزوله) بود ولی Antigravity از منوی Start روی پروفایل `default` و با همان ایمیل وارد شده بود، روش B با خطای «Antigravity در حال اجرا با پروفایل دیگری کار می‌کند…» رد می‌کرد و چون پروفایل ایزوله هنوز vault نداشت، روش موقت هم با «نشست ذخیره‌شده ندارد» شکست می‌خورد (همان خطای مشاهده‌شده در برنامه).
-  - اکنون علاوه بر تطابق دایرکتوری، اگر **همهٔ** نمونه‌های در حال اجرای Antigravity با همان ایمیل اکانت هدف وارد شده باشند (از کلید غیرمحرمانهٔ `agy.onboarding.lastLoginUsername` در `app_storage.json` همان دایرکتوری)، نشست زنده متعلق به اکانت هدف دانسته می‌شود: برای اکانت فعال سهمیه از همان `language_server` در حال اجرا و از پورت لاگ همان دایرکتوری خوانده می‌شود، و برای اکانت غیرفعال `language_server` موقت با اعتبارنامه‌های زنده (بدون swap) اجرا می‌شود.
-  - در این حالت‌ها نشست زنده پس از موفقیت در vault همان پروفایل ذخیره می‌شود تا پروفایل ایزولهٔ فعال هم بدون سوییچ‌کردن از آن، vault داشته باشد.
-  - اگر ایمیل قابل خواندن نباشد یا نمونه‌های در حال اجرا اکانت‌های متفاوتی داشته باشند، رفتار محافظه‌کارانهٔ قبلی حفظ می‌شود (خطا یا swap با vault).
-- **استفادهٔ مجدد از نتیجهٔ یک بار پرس‌وجوی WMI در هر تلاش روش B:** دستورهای `Antigravity.exe` یک بار در هر فراخوانی fallback خوانده و بین مسیر «LS در حال اجرا» و «LS موقت» به اشتراک گذاشته می‌شود (کاهش تأخیر و یکدستی تصمیم).
-- ۱ تست واحد جدید (`LanguageServerQuota.SameAccountProfileMismatch`) برای تطابق ایمیل اکانت در نمونهٔ در حال اجرا — مجموعاً **۴۷ تست C#**.
+- **پایداری و دسترس‌پذیری رابط کاربری (`src/MainForm.cs`، `src/Theme.cs`، `src/AccountCard.cs`، `src/Dialogs.cs`، `src/I18n.cs`):** کش‌کردن فونت‌های مشترک (`GetCachedFont`/`GetCachedMonoFont`) در تمام تخصیص‌های بدون مالکیت منوها، `ModelChip` و دیالوگ‌ها بدون dispose شدن فونت‌های مالکیت‌دار، `volatile` برای زبان/پرچم‌های worker، رفع هم‌پوشانی متن/نوار در RTL و مقادیر `NaN`/`Infinity`، افزودن `NoPrefix` و نقش/وضعیت دسترس‌پذیری (`ModernToggle`، swatchها، `ProgressBar`)، هم‌راستاکردن منوی `⋯` در LTR داخل پنجره، آزادسازی امن منابع در `Dispose(bool)` و reverse-dispose کارت‌ها، تعویق reload ظاهری/آپدیت حین باز بودن پنجرهٔ مودال، و استفاده از مسیر مطلق `explorer.exe`.
+- **پاک‌سازی کدهای مرده، CI و مستندات:** حذف توابع بدون استفادهٔ `language_server` در حال اجرا و اسکن TCP/لاگ از `src/LanguageServerQuota.cs`، سخت‌گیری `.github/workflows/ci.yml` (`permissions`، `concurrency`، `timeout-minutes`، پین‌کردن اکشن‌های `actions/checkout` و `actions/setup-node` به SHA واقعی و نسخهٔ پین‌شدهٔ Inno Setup `6.4.1`)، بررسی فایل‌های اجباری در `scripts/build.ps1` و `-LiteralPath` در `scripts/build-release.ps1` و `scripts/generate-icon.ps1`، و به‌روزرسانی `README.md` و `README.en.md`.
+- **تست‌ها:** افزودن تست راستی‌آزمایی امضای مستقل `UpdateChecker.ReleaseSignatureVerification`، تست یکپارچهٔ واقعی `LanguageServerQuota.RunTempLanguageServerQuota` (با stub درون‌خطی برای حالت‌های `200 OK`، `HTTP 401` و خروج زودرس `42` همراه بررسی env/CSRF/پاک‌سازی `templs.pids`) و تست‌های واحد `NativeProcess.CleanEnvBlockDedup`، `QuotaService.NonFiniteAndNullSafety`، `ProfileStore.ReservedIdsAndReadOnly`، تضاد هش `SHA256SUMS`، `draft`/`prerelease`، نقل‌قول‌های Unicode، بای‌پس `quotaswap.marker` و ثبت هم‌زمان PID — مجموعاً **۴۹ تست C# PASS**.
+
+## [1.21.1] - 2026-12-21
+
+### Changed
+- **حذف کامل اسکن حافظهٔ پردازه از روش جایگزین سهمیه (`src/LanguageServerQuota.cs`):** حذف تمام فراخوانی‌های `OpenProcess` / `VirtualQueryEx` / `ReadProcessMemory`؛ روش B اکنون همواره یک `language_server` موقت و ایزوله با توکن CSRF تولیدی خود برنامه (`Guid.NewGuid()`) اجرا می‌کند.
+- **همگام‌سازی نام اکانت با ایمیل جیمیل:** پس از شناسایی ایمیل اکانت در ورود یا همگام‌سازی، `ProfileItem.Name` به‌طور خودکار با جیمیل به‌روز می‌شود.
+- **هشدار درون‌برنامه‌ای همگام‌سازی حین باز بودن Antigravity:** نمایش نوار هشدار زردرنگ دوزبانه در `MainForm.UpdateSectionHint()` که یادآوری می‌کند همگام‌سازی اکانت غیرفعال در زمان باز بودن Antigravity ممکن است موقتاً نشست زنده را جابه‌جا کند.
+
+### Fixed
+- تطابق اکانت فعال وقتی Antigravity با پروفایل دیگری ولی با همان ایمیل اجرا شده است (`agy.onboarding.lastLoginUsername` در `app_storage.json`)، با حفظ نشست زنده در vault پروفایل هدف پس از موفقیت.
+- افزودن `ProcessEnvLock`، قفل SHA-256 برای رجیستری PIDهای موقت و `ReadStreamCappedUtf8` با سقف `2 MB`.
 
 ## [1.21.0] - 2026-12-21
 

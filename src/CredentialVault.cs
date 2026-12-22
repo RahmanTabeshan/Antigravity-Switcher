@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -25,6 +26,7 @@ namespace AntigravitySwitcher
         private const uint CRED_TYPE_GENERIC = 1;
         private const uint CRED_PERSIST_LOCAL_MACHINE = 2;
         private const uint CRED_PERSIST_ENTERPRISE = 3;
+        private const int ERROR_NOT_FOUND = 1168;
         private static readonly byte[] VaultMagic = Encoding.ASCII.GetBytes("AGYCV1");
         private static readonly byte[] VaultEntropy = Encoding.UTF8.GetBytes("AntigravitySwitcher.CredentialVault.v1");
 
@@ -293,33 +295,43 @@ namespace AntigravitySwitcher
                     throw new InvalidDataException("Invalid vault entry count.");
 
                 var list = new List<CredentialEntry>(count);
-                for (int i = 0; i < count; i++)
+                try
                 {
-                    string target = br.ReadString();
-                    string user = br.ReadString();
-                    uint persist = br.ReadUInt32();
-                    int blobLen = br.ReadInt32();
-                    if (blobLen < 0 || blobLen > 4 * 1024 * 1024)
-                        throw new InvalidDataException("Invalid blob length.");
-                    byte[] blob = blobLen > 0 ? br.ReadBytes(blobLen) : new byte[0];
+                    for (int i = 0; i < count; i++)
+                    {
+                        string target = br.ReadString();
+                        string user = br.ReadString();
+                        uint persist = br.ReadUInt32();
+                        int blobLen = br.ReadInt32();
+                        if (blobLen < 0 || blobLen > 4 * 1024 * 1024)
+                            throw new InvalidDataException("Invalid blob length.");
+                        byte[] blob = blobLen > 0 ? br.ReadBytes(blobLen) : new byte[0];
+                        if (blob.Length != blobLen)
+                            throw new EndOfStreamException("Truncated vault entry blob.");
 
-                    // Safety allowlist: only load managed Antigravity targets
-                    if (IsManagedTarget(target))
-                    {
-                        list.Add(new CredentialEntry
+                        // Safety allowlist: only load managed Antigravity targets
+                        if (IsManagedTarget(target))
                         {
-                            TargetName = target,
-                            UserName = user,
-                            Persist = persist == 0 ? CRED_PERSIST_LOCAL_MACHINE : persist,
-                            Blob = blob
-                        });
+                            list.Add(new CredentialEntry
+                            {
+                                TargetName = target,
+                                UserName = user,
+                                Persist = persist == 0 ? CRED_PERSIST_LOCAL_MACHINE : persist,
+                                Blob = blob
+                            });
+                        }
+                        else
+                        {
+                            Array.Clear(blob, 0, blob.Length);
+                        }
                     }
-                    else
-                    {
-                        Array.Clear(blob, 0, blob.Length);
-                    }
+                    return list;
                 }
-                return list;
+                catch
+                {
+                    ClearEntriesInMemory(list);
+                    throw;
+                }
             }
         }
 
@@ -339,7 +351,12 @@ namespace AntigravitySwitcher
             IntPtr credPtr;
             if (!CredReadW(targetName, CRED_TYPE_GENERIC, 0, out credPtr))
             {
-                return null;
+                int err = Marshal.GetLastWin32Error();
+                if (err == ERROR_NOT_FOUND)
+                {
+                    return null;
+                }
+                throw new Win32Exception(err, "CredReadW failed for managed credential target (error " + err + ").");
             }
 
             try

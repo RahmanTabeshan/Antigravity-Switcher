@@ -78,29 +78,57 @@ namespace AntigravitySwitcher
             return disk > mem ? disk : mem;
         }
 
-        internal static void PersistQuotaSwapMarker(ProfileStore store, DateTime storageWriteUtc)
+        internal static bool PersistQuotaSwapMarker(ProfileStore store, DateTime storageWriteUtc)
         {
-            if (store == null || storageWriteUtc == DateTime.MinValue) return;
+            if (store == null || storageWriteUtc == DateTime.MinValue) return false;
             DateTime utc = storageWriteUtc.ToUniversalTime();
-            LastQuotaSwapDefaultStorageWriteUtc = utc;
             string markerPath = GetMarkerPath(store);
             string tmp = markerPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 Directory.CreateDirectory(store.RootDir);
-                File.WriteAllText(tmp, utc.Ticks.ToString(CultureInfo.InvariantCulture), new UTF8Encoding(false));
-                if (File.Exists(markerPath))
+                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    File.Replace(tmp, markerPath, null, true);
+                    byte[] bytes = new UTF8Encoding(false).GetBytes(utc.Ticks.ToString(CultureInfo.InvariantCulture));
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(true);
                 }
-                else
+
+                int attempts = 0;
+                while (true)
                 {
-                    File.Move(tmp, markerPath);
+                    try
+                    {
+                        if (File.Exists(markerPath))
+                        {
+                            File.Replace(tmp, markerPath, null, true);
+                        }
+                        else
+                        {
+                            File.Move(tmp, markerPath);
+                        }
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        attempts++;
+                        if (attempts >= 4) throw;
+                        Thread.Sleep(50 * attempts);
+                    }
                 }
+
+                // Update in-memory marker monotonically ONLY after disk persistence succeeded
+                if (utc > LastQuotaSwapDefaultStorageWriteUtc)
+                {
+                    LastQuotaSwapDefaultStorageWriteUtc = utc;
+                }
+                return true;
             }
-            catch
+            catch (Exception ex)
             {
-                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                Program.LogStep("QuotaSwap marker persist FAILED: " + ex.GetType().Name + ": " + ex.Message);
+                TryDeleteFile(tmp);
+                return false;
             }
         }
 
@@ -143,11 +171,16 @@ namespace AntigravitySwitcher
                 // Persist default app_storage.json marker BEFORE deleting pending journal
                 // so a killed QuotaSwap never overwrites default.AccountEmail on next startup.
                 DateTime afterUtc = GetDefaultAppStorageWriteTimeUtc(defaultSystemDataDir);
-                if (afterUtc != DateTime.MinValue)
+                if (afterUtc != DateTime.MinValue && !PersistQuotaSwapMarker(store, afterUtc))
                 {
-                    PersistQuotaSwapMarker(store, afterUtc);
+                    Program.LogStep("QuotaSwap RECOVERY kept pending journal because marker persistence failed");
+                    return false;
                 }
-                TryDeleteFile(journalPath);
+                if (!TryDeleteFile(journalPath))
+                {
+                    Program.LogStep("QuotaSwap RECOVERY FAILED: could not remove pending journal");
+                    return false;
+                }
                 Program.LogStep("QuotaSwap RECOVERED from pending journal");
                 return true;
             }
@@ -162,15 +195,33 @@ namespace AntigravitySwitcher
             }
         }
 
-        private static void TryDeleteFile(string path)
+        private static bool TryDeleteFile(string path)
         {
-            try
+            if (string.IsNullOrEmpty(path)) return true;
+            for (int attempt = 0; attempt < 4; attempt++)
             {
-                if (!string.IsNullOrEmpty(path) && File.Exists(path)) File.Delete(path);
+                try
+                {
+                    if (!File.Exists(path)) return true;
+                    File.Delete(path);
+                    return true;
+                }
+                catch (IOException)
+                {
+                    if (attempt < 3) Thread.Sleep(50 * (attempt + 1));
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt < 3) Thread.Sleep(50 * (attempt + 1));
+                }
+                catch (Exception ex)
+                {
+                    Program.LogStep("TryDeleteFile FAILED: " + ex.GetType().Name);
+                    return false;
+                }
             }
-            catch
-            {
-            }
+            Program.LogStep("TryDeleteFile FAILED after retries");
+            return !File.Exists(path);
         }
 
         private static DateTime GetDefaultAppStorageWriteTimeUtc()
@@ -205,7 +256,7 @@ namespace AntigravitySwitcher
             foreach (string entry in pathEnv.Split(Path.PathSeparator))
             {
                 string dir = entry.Trim().Trim('"');
-                if (dir.Length == 0) continue;
+                if (dir.Length == 0 || !Path.IsPathRooted(dir)) continue;
                 try
                 {
                     string candidate = Path.Combine(dir, "agy.exe");
@@ -354,9 +405,8 @@ namespace AntigravitySwitcher
         /// <summary>
         /// Safely refreshes quota &amp; available models for a specific profile (active or inactive).
         /// Method A: official agy.exe CLI (active directly, inactive via QuotaSwap).
-        /// If method A fails, falls back to method B (local language_server RPC) — for the active
-        /// profile against the running instance, for inactive profiles via a temporary isolated
-        /// language_server started with the target profile's stored unified credential.
+        /// If method A fails, falls back to method B: an isolated temporary language_server.exe
+        /// with a self-generated CSRF token (no process memory scanning).
         /// Never logs, prints, or stores any token or secret.
         /// </summary>
         public static QuotaSnapshot FetchQuotaForProfile(
@@ -385,11 +435,20 @@ namespace AntigravitySwitcher
 
             // Method A: official agy.exe CLI (with QuotaSwap for inactive profiles)
             string methodAError;
-            QuotaSnapshot snap = FetchQuotaForProfileViaAgy(store, activeProfileId, targetId, out methodAError);
+            bool skipFallback;
+            QuotaSnapshot snap = FetchQuotaForProfileViaAgy(store, activeProfileId, targetId, out methodAError, out skipFallback);
             if (snap != null)
             {
+                PreserveAvailableModels(store, targetId, snap);
                 errorMessage = null;
                 return snap;
+            }
+            if (skipFallback)
+            {
+                errorMessage = string.IsNullOrWhiteSpace(methodAError)
+                    ? I18n.T("خواندن سهمیه ناموفق بود.", "Failed to read quota.")
+                    : methodAError;
+                return null;
             }
 
             // Method A failed -> Method B: local language_server RPC fallback
@@ -457,13 +516,16 @@ namespace AntigravitySwitcher
             ProfileStore store,
             string activeProfileId,
             string targetId,
-            out string errorMessage)
+            out string errorMessage,
+            out bool skipFallback)
         {
             errorMessage = null;
+            skipFallback = false;
             using (FileLockHandle lockHandle = ProcessGuard.AcquireLock(store.LockPath, 8000))
             {
                 if (lockHandle == null)
                 {
+                    skipFallback = true;
                     errorMessage = I18n.T(
                         "یک عملیات دیگر در حال انجام است. چند ثانیه بعد دوباره تلاش کنید.",
                         "Another operation is currently in progress. Please try again in a few seconds."
@@ -474,6 +536,7 @@ namespace AntigravitySwitcher
                 // Recover any interrupted prior swap before reading or modifying live credentials
                 if (HasPendingJournal(store) && !RecoverPendingQuotaSwapUnderLock(store))
                 {
+                    skipFallback = true;
                     errorMessage = I18n.T(
                         "بازیابی نشست نیمه‌تمام قبلی ناموفق بود. لطفاً اکانت فعال خود را بررسی کنید.",
                         "Failed to recover a previously interrupted quota swap. Please verify your active account."
@@ -481,30 +544,26 @@ namespace AntigravitySwitcher
                     return null;
                 }
 
-                // Reload authoritative ActiveProfileId under the lock instead of trusting a stale caller snapshot
+                // Reload authoritative ActiveProfileId under the lock (fail closed if unreadable)
                 SwitcherConfig latestCfg = store.TryReloadExisting();
-                string effectiveActiveId = (latestCfg != null && !string.IsNullOrWhiteSpace(latestCfg.ActiveProfileId))
+                if (latestCfg == null)
+                {
+                    errorMessage = I18n.T(
+                        "فایل تنظیمات برای تشخیص اکانت فعال قابل خواندن نبود.",
+                        "Could not read profiles.json to verify the active account."
+                    );
+                    return null;
+                }
+                string effectiveActiveId = !string.IsNullOrWhiteSpace(latestCfg.ActiveProfileId)
                     ? latestCfg.ActiveProfileId
                     : activeProfileId;
 
                 bool isActive = string.Equals(targetId, effectiveActiveId, StringComparison.OrdinalIgnoreCase);
                 if (isActive)
                 {
-                    DateTime beforeUtc = GetDefaultAppStorageWriteTimeUtc();
-                    Interlocked.Increment(ref _quotaSwapDepth);
-                    try
-                    {
-                        return FetchActiveQuotaAndModels(out errorMessage);
-                    }
-                    finally
-                    {
-                        DateTime afterUtc = GetDefaultAppStorageWriteTimeUtc();
-                        if (afterUtc != DateTime.MinValue && afterUtc != beforeUtc)
-                        {
-                            PersistQuotaSwapMarker(store, afterUtc);
-                        }
-                        Interlocked.Decrement(ref _quotaSwapDepth);
-                    }
+                    // Active profile requires no credential swap — do NOT record quotaswap.marker here
+                    // so a legitimate first-time Gmail discovery for default is never suppressed.
+                    return FetchActiveQuotaAndModels(out errorMessage);
                 }
 
                 string safeTargetId = ProfileStore.SanitizeProfileId(targetId);
@@ -525,7 +584,9 @@ namespace AntigravitySwitcher
                     delegate
                     {
                         bool recovered;
-                        return CredentialVault.LoadVault(targetVaultDir, out recovered);
+                        List<CredentialEntry> loaded = CredentialVault.LoadVault(targetVaultDir, out recovered);
+                        if (recovered) Program.LogStep("QuotaSync vault recovered from backup target=" + safeTargetId);
+                        return loaded;
                     },
                     CredentialVault.ApplyLiveCredentials,
                     delegate(out string fetchErr)
@@ -588,10 +649,11 @@ namespace AntigravitySwitcher
             finally
             {
                 // Persist default app_storage.json marker BEFORE clearing pending journal (gap-free cross-process guard)
+                bool markerOk = true;
                 DateTime defaultStorageAfterUtc = GetDefaultAppStorageWriteTimeUtc();
                 if (defaultStorageAfterUtc != DateTime.MinValue && defaultStorageAfterUtc != defaultStorageBeforeUtc)
                 {
-                    PersistQuotaSwapMarker(store, defaultStorageAfterUtc);
+                    markerOk = PersistQuotaSwapMarker(store, defaultStorageAfterUtc);
                 }
 
                 if (attemptSwap && liveSnapshot != null)
@@ -615,7 +677,17 @@ namespace AntigravitySwitcher
 
                     if (restored)
                     {
-                        if (journalWritten) TryDeleteFile(journalPath);
+                        if (journalWritten)
+                        {
+                            if (!markerOk)
+                            {
+                                Program.LogStep("QuotaSwap keeping pending journal because marker persistence failed");
+                            }
+                            else if (!TryDeleteFile(journalPath))
+                            {
+                                Program.LogStep("QuotaSwap WARNING: could not delete pending journal after restore");
+                            }
+                        }
                     }
                     else
                     {
@@ -623,7 +695,7 @@ namespace AntigravitySwitcher
                         Program.LogStep("QuotaSwap RESTORE FAILED target=" + safeTargetId + "; pending journal kept");
                     }
                 }
-                else if (journalWritten)
+                else if (journalWritten && markerOk)
                 {
                     TryDeleteFile(journalPath);
                 }
@@ -687,14 +759,15 @@ namespace AntigravitySwitcher
             var parts = new List<string>();
             foreach (QuotaGroup g in q.Groups)
             {
-                if (g.Buckets == null) continue;
+                if (g == null || g.Buckets == null) continue;
                 foreach (QuotaBucket b in g.Buckets)
                 {
-                    if (b.RemainingFraction < 0) continue;
+                    if (b == null || double.IsNaN(b.RemainingFraction) || double.IsInfinity(b.RemainingFraction) || b.RemainingFraction < 0) continue;
                     int pct = (int)Math.Round(Math.Max(0, Math.Min(1, b.RemainingFraction)) * 100.0);
-                    string label = string.Equals(b.Window, "5h", StringComparison.OrdinalIgnoreCase)
+                    string win = b.Window ?? "";
+                    string label = string.Equals(win, "5h", StringComparison.OrdinalIgnoreCase)
                         ? I18n.T("۵ ساعته", "5h")
-                        : (string.Equals(b.Window, "weekly", StringComparison.OrdinalIgnoreCase) ? I18n.T("هفتگی", "Weekly") : b.Window);
+                        : (string.Equals(win, "weekly", StringComparison.OrdinalIgnoreCase) ? I18n.T("هفتگی", "Weekly") : win);
                     parts.Add(label + ": " + pct + "%");
                 }
             }
@@ -735,7 +808,7 @@ namespace AntigravitySwitcher
                         foreach (QuotaBucket b in g.Buckets)
                         {
                             if (b == null) continue;
-                            int pct = b.RemainingFraction >= 0
+                            int pct = (!double.IsNaN(b.RemainingFraction) && !double.IsInfinity(b.RemainingFraction) && b.RemainingFraction >= 0)
                                 ? (int)Math.Round(Math.Max(0, Math.Min(1, b.RemainingFraction)) * 100.0)
                                 : -1;
                             string resetLocal = "";
@@ -773,49 +846,7 @@ namespace AntigravitySwitcher
 
         private static int RunProcess(string fileName, string args, int timeoutMs, out string stdout, out string stderr)
         {
-            stdout = "";
-            stderr = "";
-            var psi = new ProcessStartInfo
-            {
-                FileName = fileName,
-                Arguments = args,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-
-            using (var proc = Process.Start(psi))
-            {
-                if (proc == null) return -1;
-                var outTask = proc.StandardOutput.ReadToEndAsync();
-                var errTask = proc.StandardError.ReadToEndAsync();
-                if (!proc.WaitForExit(timeoutMs))
-                {
-                    try
-                    {
-                        using (var tk = Process.Start(new ProcessStartInfo
-                        {
-                            FileName = "taskkill.exe",
-                            Arguments = "/T /F /PID " + proc.Id,
-                            UseShellExecute = false,
-                            CreateNoWindow = true
-                        }))
-                        {
-                            if (tk != null) tk.WaitForExit(3000);
-                        }
-                    }
-                    catch { }
-                    try { if (!proc.HasExited) proc.Kill(); } catch { }
-                    return -2;
-                }
-                if (outTask.Wait(1500)) stdout = outTask.Result ?? "";
-                if (errTask.Wait(1500)) stderr = errTask.Result ?? "";
-                return proc.ExitCode;
-            }
+            return NativeProcess.RunBoundedProcess(fileName, args, timeoutMs, 2 * 1024 * 1024, out stdout, out stderr);
         }
 
         private static Dictionary<string, object> GetDict(Dictionary<string, object> dict, string key)
@@ -841,7 +872,10 @@ namespace AntigravitySwitcher
             if (dict == null || !dict.ContainsKey(key) || dict[key] == null) return fallback;
             double v;
             if (double.TryParse(Convert.ToString(dict[key], CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out v))
+            {
+                if (double.IsNaN(v) || double.IsInfinity(v)) return fallback;
                 return v;
+            }
             return fallback;
         }
     }

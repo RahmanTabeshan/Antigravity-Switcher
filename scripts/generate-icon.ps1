@@ -192,4 +192,4 @@ $bw.Flush()
 $bw.Dispose()
 $fs.Dispose()
 
-Write-Host "Generated ICO: $icoPath ($((Get-Item $icoPath).Length) bytes)"
+Write-Host "Generated ICO: $icoPath ($((Get-Item -LiteralPath $icoPath).Length) bytes)"

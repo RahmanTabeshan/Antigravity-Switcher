@@ -104,21 +104,24 @@ $fontDir = Join-Path $root 'fonts\Vazirmatn'
 $fontResources = @()
 foreach ($fontFile in @('Vazirmatn-Regular.ttf', 'Vazirmatn-Medium.ttf', 'Vazirmatn-SemiBold.ttf', 'Vazirmatn-Bold.ttf')) {
     $fp = Join-Path $fontDir $fontFile
-    if (Test-Path -LiteralPath $fp) {
-        $fontResources += "/resource:$fp,$fontFile"
+    if (-not (Test-Path -LiteralPath $fp)) {
+        throw "Required font resource missing: $fp"
     }
+    $fontResources += "/resource:$fp,$fontFile"
 }
 
 $assetsDir = Join-Path $root 'assets'
 $icoPath = Join-Path $assetsDir 'app.ico'
 $iconPreview = Join-Path $assetsDir 'app-icon-preview.png'
 $extraArgs = @()
-if (Test-Path -LiteralPath $icoPath) {
-    $extraArgs += "/win32icon:$icoPath"
+if (-not (Test-Path -LiteralPath $icoPath)) {
+    throw "Required icon file missing: $icoPath"
 }
-if (Test-Path -LiteralPath $iconPreview) {
-    $extraArgs += "/resource:$iconPreview,app-icon-preview.png"
+$extraArgs += "/win32icon:$icoPath"
+if (-not (Test-Path -LiteralPath $iconPreview)) {
+    throw "Required preview icon missing: $iconPreview"
 }
+$extraArgs += "/resource:$iconPreview,app-icon-preview.png"
 
 $pluginDir = Join-Path $root 'plugin'
 $pluginResources = @()
@@ -130,9 +133,10 @@ $pluginMap = @(
 )
 foreach ($pair in $pluginMap) {
     $pp = Join-Path $pluginDir $pair[0]
-    if (Test-Path -LiteralPath $pp) {
-        $pluginResources += "/resource:$pp,$($pair[1])"
+    if (-not (Test-Path -LiteralPath $pp)) {
+        throw "Required embedded plugin resource missing: $pp"
     }
+    $pluginResources += "/resource:$pp,$($pair[1])"
 }
 
 $cscArgs = @(

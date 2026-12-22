@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.21.1"
+  #define MyAppVersion "1.22.0"
 #endif
 
 #define MyAppName "Antigravity Switcher"
@@ -16,10 +16,15 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
+VersionInfoVersion={#MyAppVersion}
+VersionInfoProductName={#MyAppName}
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName} Setup
+MinVersion=10.0
+AppMutex=Local\AntigravitySwitcher.SingleInstance
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE
 OutputDir=..\release
@@ -31,6 +36,7 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 CloseApplicationsFilter={#MyAppExeName}
+ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
 [Languages]
@@ -54,14 +60,14 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-plugin"; Flags: runhidden waituntilterminated; Tasks: installplugin
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-plugin"; Flags: runhidden waituntilterminated; Check: ShouldAutoUpdatePlugin
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent; Check: ShouldRelaunchSilent
 
 [UninstallRun]
 ; Note: Inno Setup executes [UninstallRun] only during full uninstall, not during in-place upgrades.
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-plugin"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAgyPlugin"
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-plugin"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RemoveAgyPlugin"
 
 [Code]
-// Uses USERPROFILE of the installing user; when running non-elevated (default), this matches the current user's Antigravity plugin dir.
+// Strictly per-user install (PrivilegesRequired=lowest), so USERPROFILE always matches the installing user.
 function ShouldAutoUpdatePlugin(): Boolean;
 var
   ManifestPath: String;
@@ -71,4 +77,9 @@ begin
     Exit;
   ManifestPath := GetEnv('USERPROFILE') + '\.gemini\config\plugins\account-switcher\plugin.json';
   Result := FileExists(ManifestPath);
+end;
+
+function ShouldRelaunchSilent(): Boolean;
+begin
+  Result := (ExpandConstant('{param:RELAUNCH|0}') = '1');
 end;

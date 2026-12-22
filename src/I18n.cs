@@ -4,7 +4,13 @@ namespace AntigravitySwitcher
 {
     internal static class I18n
     {
-        public static string CurrentLanguage = "en";
+        private static volatile string _currentLanguage = "en";
+
+        public static string CurrentLanguage
+        {
+            get { return _currentLanguage; }
+            set { _currentLanguage = Normalize(value); }
+        }
 
         public static bool IsEnglish
         {

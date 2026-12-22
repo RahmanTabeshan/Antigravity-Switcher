@@ -66,12 +66,12 @@ namespace AntigravitySwitcher
                     : new Rectangle(26, 9, Width - 38, 18);
 
                 TextFormatFlags tf = (rtl ? (TextFormatFlags.Right | TextFormatFlags.RightToLeft) : TextFormatFlags.Left) |
-                                     TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+                                     TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
                 TextRenderer.DrawText(g, _title, fTitle, titleRect, Theme.TextMuted, tf);
 
-                TextFormatFlags vf = (_valueLtr || !rtl)
+                TextFormatFlags vf = ((_valueLtr || !rtl)
                     ? ((rtl ? TextFormatFlags.Right : TextFormatFlags.Left) | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine)
-                    : (TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                    : (TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine)) | TextFormatFlags.NoPrefix;
                 TextRenderer.DrawText(g, _value, fVal, new Rectangle(12, 29, Width - 24, 22), Theme.TextPrimary, vf);
 
                 TextRenderer.DrawText(g, _sub, fSub, new Rectangle(12, 51, Width - 24, 16), Theme.TextSecondary, tf);
@@ -128,9 +128,9 @@ namespace AntigravitySwitcher
         private string _lastCardsSignature = "";
         private readonly HashSet<string> _syncingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly object _syncingIdsLock = new object();
-        private bool _isSyncAllRunning;
-        private bool _isSwitchRunning;
-        private bool _isCheckingUpdate;
+        private volatile bool _isSyncAllRunning;
+        private volatile bool _isSwitchRunning;
+        private volatile bool _isCheckingUpdate;
         private bool _suppressTrayToggleEvent;
         private bool _suppressAutoUpdateToggleEvent;
         private bool _startupUpdateChecked;
@@ -159,7 +159,7 @@ namespace AntigravitySwitcher
             Size = new Size(960, 650);
             RightToLeft = RightToLeft.No;
             RightToLeftLayout = false;
-            Font = Theme.CreateFont(9.5f, FontStyle.Regular);
+            Font = Theme.GetCachedFont(9.5f, FontStyle.Regular);
             BackColor = Theme.BgWindow;
             ForeColor = Theme.TextPrimary;
             DoubleBuffered = true;
@@ -221,7 +221,7 @@ namespace AntigravitySwitcher
             {
                 Text = "Antigravity Switcher",
                 ForeColor = Theme.TextPrimary,
-                Font = Theme.CreateMonoFont(13.5f, FontStyle.Bold),
+                Font = Theme.GetCachedMonoFont(13.5f, FontStyle.Bold),
                 AutoSize = true,
                 Location = new Point(72, 16),
                 BackColor = Color.Transparent
@@ -256,7 +256,7 @@ namespace AntigravitySwitcher
             _subtitleLabel = new Label
             {
                 ForeColor = Theme.TextMuted,
-                Font = Theme.CreateFont(8.4f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(8.4f, FontStyle.Regular),
                 AutoSize = true,
                 Location = new Point(73, 45),
                 BackColor = Color.Transparent,
@@ -285,7 +285,7 @@ namespace AntigravitySwitcher
             _btnPrivacy = new ModernButton
             {
                 Size = new Size(88, 32),
-                Font = Theme.CreateFont(8.2f, FontStyle.Bold),
+                Font = Theme.GetCachedFont(8.2f, FontStyle.Bold),
                 CornerRadius = 9,
                 Anchor = AnchorStyles.Top | AnchorStyles.Right
             };
@@ -347,7 +347,7 @@ namespace AntigravitySwitcher
                 AutoSize = false,
                 Width = 260,
                 Height = 36,
-                Font = Theme.CreateFont(9.5f, FontStyle.Bold),
+                Font = Theme.GetCachedFont(9.5f, FontStyle.Bold),
                 ForeColor = Theme.TextSecondary
             };
             _sectionHint = new Label
@@ -355,7 +355,7 @@ namespace AntigravitySwitcher
                 AutoSize = false,
                 Width = 400,
                 Height = 36,
-                Font = Theme.CreateFont(8f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(8f, FontStyle.Regular),
                 ForeColor = Theme.TextMuted
             };
             _sectionBar.Controls.Add(_sectionHint);
@@ -395,7 +395,7 @@ namespace AntigravitySwitcher
             {
                 Location = new Point(20, 13),
                 Size = new Size(128, 36),
-                Font = Theme.CreateFont(9.6f, FontStyle.Bold),
+                Font = Theme.GetCachedFont(9.6f, FontStyle.Bold),
                 CornerRadius = 9
             };
             _btnAdd.Click += (s, e) => AddProfile();
@@ -412,7 +412,7 @@ namespace AntigravitySwitcher
             {
                 Location = new Point(290, 13),
                 Size = new Size(158, 36),
-                Font = Theme.CreateFont(8.5f, FontStyle.Bold),
+                Font = Theme.GetCachedFont(8.5f, FontStyle.Bold),
                 CornerRadius = 9
             };
             _btnPlugin.Click += (s, e) => HandleAntigravityPluginClick();
@@ -453,7 +453,7 @@ namespace AntigravitySwitcher
             _lblAutoUpdate = new Label
             {
                 AutoSize = true,
-                Font = Theme.CreateFont(8.2f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(8.2f, FontStyle.Regular),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
                 Cursor = Cursors.Hand
             };
@@ -479,7 +479,7 @@ namespace AntigravitySwitcher
             _lblTray = new Label
             {
                 AutoSize = true,
-                Font = Theme.CreateFont(8.2f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(8.2f, FontStyle.Regular),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
                 Cursor = Cursors.Hand
             };
@@ -498,12 +498,10 @@ namespace AntigravitySwitcher
             Controls.Add(_dock);
             Controls.Add(_header);
 
-            _trayMenu = Theme.CreateDarkMenu();
             _trayIcon = new NotifyIcon
             {
                 Icon = Icon,
                 Text = "Antigravity Switcher v" + Program.GetAppVersion(),
-                ContextMenuStrip = _trayMenu,
                 Visible = true
             };
             _trayIcon.DoubleClick += (s, e) => RestoreFromTray();
@@ -658,12 +656,13 @@ namespace AntigravitySwitcher
 
         private void OnSystemPreferenceChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
         {
-            if (!string.Equals(Theme.NormalizeMode(_config.ThemeMode), "system", StringComparison.Ordinal)) return;
             if (IsDisposed || !IsHandleCreated) return;
             try
             {
                 BeginInvoke(new Action(() =>
                 {
+                    if (IsDisposed || Disposing) return;
+                    if (!string.Equals(Theme.NormalizeMode(_config.ThemeMode), "system", StringComparison.Ordinal)) return;
                     Theme.ApplyMode("system");
                     ApplyThemeAndLanguage();
                 }));
@@ -681,6 +680,7 @@ namespace AntigravitySwitcher
 
             bool langChanged = !string.Equals(I18n.Normalize(latest.Language), I18n.Normalize(_config.Language), StringComparison.OrdinalIgnoreCase);
             bool themeChanged = !string.Equals(Theme.NormalizeMode(latest.ThemeMode), Theme.NormalizeMode(_config.ThemeMode), StringComparison.OrdinalIgnoreCase);
+            bool privacyChanged = latest.PrivacyMode != _config.PrivacyMode;
             _config = latest;
             _lastConfigWriteUtc = writeUtc;
 
@@ -696,14 +696,30 @@ namespace AntigravitySwitcher
                 try { _autoUpdateToggle.Checked = _config.AutoCheckUpdates; }
                 finally { _suppressAutoUpdateToggleEvent = false; }
             }
+            if (privacyChanged)
+            {
+                ApplyPrivacyButtonStyle();
+            }
 
-            if (applyUiIfAppearanceChanged && (langChanged || themeChanged))
+            bool modalOpen = Application.OpenForms.Count > 1;
+            if (applyUiIfAppearanceChanged && (langChanged || themeChanged) && !modalOpen)
             {
                 I18n.SetLanguage(_config.Language);
                 Theme.ApplyMode(_config.ThemeMode);
                 ApplyThemeAndLanguage();
             }
             return true;
+        }
+
+        private void ApplyPrivacyButtonStyle()
+        {
+            _btnPrivacy.Text = _config.PrivacyMode ? I18n.T("نمایش ایمیل", "Show Emails") : I18n.T("مخفی‌سازی", "Hide Emails");
+            _btnPrivacy.AccessibleName = _btnPrivacy.Text;
+            _btnPrivacy.FillColor = _config.PrivacyMode ? Theme.AccentAmberBg : Theme.BgSurface;
+            _btnPrivacy.HoverFillColor = _config.PrivacyMode ? Theme.PrivacyActiveHover : Theme.BgCardHover;
+            _btnPrivacy.BorderColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.Border;
+            _btnPrivacy.TextColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.TextSecondary;
+            _btnPrivacy.Invalidate();
         }
 
         private bool MutateConfigLocked(Action<SwitcherConfig> mutator, bool showErrorDialog)
@@ -769,7 +785,7 @@ namespace AntigravitySwitcher
                 var item = new ToolStripMenuItem(label, Theme.CreateVectorIconBitmap(iconKind, ic, 16));
                 if (active)
                 {
-                    item.Font = Theme.CreateFont(9f, FontStyle.Bold);
+                    item.Font = Theme.GetCachedFont(9f, FontStyle.Bold);
                     item.ForeColor = Theme.AccentBlue;
                 }
                 item.Click += (s, e) => SetThemeMode(modeKey);
@@ -797,7 +813,7 @@ namespace AntigravitySwitcher
                 var item = new ToolStripMenuItem(label, Theme.CreateVectorIconBitmap(flagIcon, Color.White, 18));
                 if (active)
                 {
-                    item.Font = Theme.CreateFont(9f, FontStyle.Bold);
+                    item.Font = Theme.GetCachedFont(9f, FontStyle.Bold);
                     item.ForeColor = Theme.AccentBlue;
                 }
                 item.Click += (s, e) => SetLanguage(langKey);
@@ -880,7 +896,7 @@ namespace AntigravitySwitcher
                 // Bottom dock buttons
                 _btnAdd.RtlText = I18n.IsRtl;
                 _btnAdd.Text = I18n.T("افزودن اکانت", "Add Account");
-                _btnAdd.Font = Theme.CreateFont(9.6f, FontStyle.Bold);
+                _btnAdd.Font = Theme.GetCachedFont(9.6f, FontStyle.Bold);
                 _btnAdd.FillColor = Theme.PrimaryGreenFill;
                 _btnAdd.HoverFillColor = Theme.PrimaryGreenHover;
                 _btnAdd.BorderColor = Theme.PrimaryGreenFill;
@@ -959,12 +975,7 @@ namespace AntigravitySwitcher
             bool nextPrivacy = !_config.PrivacyMode;
             if (!MutateConfigLocked(cfg => { cfg.PrivacyMode = nextPrivacy; }, true)) return;
 
-            _btnPrivacy.Text = _config.PrivacyMode ? I18n.T("نمایش ایمیل", "Show Emails") : I18n.T("مخفی‌سازی", "Hide Emails");
-            _btnPrivacy.AccessibleName = _btnPrivacy.Text;
-            _btnPrivacy.FillColor = _config.PrivacyMode ? Theme.AccentAmberBg : Theme.BgSurface;
-            _btnPrivacy.HoverFillColor = _config.PrivacyMode ? Theme.PrivacyActiveHover : Theme.BgCardHover;
-            _btnPrivacy.BorderColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.Border;
-            _btnPrivacy.TextColor = _config.PrivacyMode ? Theme.AccentAmber : Theme.TextSecondary;
+            ApplyPrivacyButtonStyle();
 
             RefreshProfilesUi(true);
         }
@@ -1090,7 +1101,7 @@ namespace AntigravitySwitcher
                                             ToolTipIcon.Info
                                         );
                                     }
-                                    else if (isManual || (!_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing()))
+                                    else if (isManual || (!_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing() && Application.OpenForms.Count <= 1))
                                     {
                                         OpenUpdateDialog();
                                     }
@@ -1166,13 +1177,6 @@ namespace AntigravitySwitcher
 
         private void RefreshProfilesUi(bool forceRebuild)
         {
-            if (!_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing())
-            {
-                if (_store.RefreshAccountEmailsLocked(ref _config, ProfileStore.GetDefaultAntigravityDataDir(), 0))
-                {
-                    _lastConfigWriteUtc = _store.GetConfigWriteTimeUtc();
-                }
-            }
             UpdateKpiCards();
             RebuildTrayMenu();
 
@@ -1186,8 +1190,12 @@ namespace AntigravitySwitcher
             _cardsHost.SuspendLayout();
             try
             {
-                foreach (Control old in _cardsHost.Controls) old.Dispose();
-                _cardsHost.Controls.Clear();
+                while (_cardsHost.Controls.Count > 0)
+                {
+                    Control old = _cardsHost.Controls[_cardsHost.Controls.Count - 1];
+                    _cardsHost.Controls.RemoveAt(_cardsHost.Controls.Count - 1);
+                    old.Dispose();
+                }
 
                 var ordered = new List<ProfileItem>(_config.Profiles);
                 ordered.Sort((a, b) =>
@@ -1284,6 +1292,11 @@ namespace AntigravitySwitcher
                     false
                 );
             }
+            else
+            {
+                _kpiActive.SetData(I18n.T("اکانت فعال", "Active Account"), "—", I18n.T("هیچ اکانتی فعال نیست", "No active account"), Theme.TextMuted, false);
+                _kpiQuota.SetData(I18n.T("سهمیهٔ اکانت فعال", "Active Quota"), "—", "", Theme.TextMuted, false);
+            }
         }
 
         private void ShowCardContextMenu(ProfileItem p, bool isActive, Point screenPt)
@@ -1295,13 +1308,13 @@ namespace AntigravitySwitcher
             if (!isActive)
             {
                 var switchItem = new ToolStripMenuItem(I18n.T("سوییچ و اجرا", "Switch & Launch"));
-                switchItem.Font = Theme.CreateFont(9f, FontStyle.Bold);
+                switchItem.Font = Theme.GetCachedFont(9f, FontStyle.Bold);
                 switchItem.Click += (s, e) => SwitchToProfile(p);
                 menu.Items.Add(switchItem);
             }
 
             var syncItem = new ToolStripMenuItem(I18n.T("به‌روزرسانی سهمیه و مدل‌ها", "Refresh Quota & Models"));
-            syncItem.Font = isActive ? Theme.CreateFont(9f, FontStyle.Bold) : Theme.CreateFont(9f, FontStyle.Regular);
+            syncItem.Font = isActive ? Theme.GetCachedFont(9f, FontStyle.Bold) : Theme.GetCachedFont(9f, FontStyle.Regular);
             syncItem.Click += (s, e) => SyncSingleProfileAsync(p);
             menu.Items.Add(syncItem);
 
@@ -1329,7 +1342,11 @@ namespace AntigravitySwitcher
                 try
                 {
                     string dir = _store.GetProfileDataDir(p);
-                    if (Directory.Exists(dir)) Process.Start("explorer.exe", "\"" + dir + "\"");
+                    if (Directory.Exists(dir))
+                    {
+                        string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                        Process.Start(File.Exists(explorerExe) ? explorerExe : "explorer.exe", "\"" + dir + "\"");
+                    }
                 }
                 catch { }
             };
@@ -1344,7 +1361,7 @@ namespace AntigravitySwitcher
                 menu.Items.Add(delItem);
             }
 
-            menu.Show(screenPt);
+            menu.Show(screenPt, I18n.IsRtl ? ToolStripDropDownDirection.BelowRight : ToolStripDropDownDirection.BelowLeft);
         }
 
         private void RebuildTrayMenu()
@@ -1359,7 +1376,7 @@ namespace AntigravitySwitcher
 
             if (_trayBoldFont == null)
             {
-                _trayBoldFont = Theme.CreateFont(9f, FontStyle.Bold);
+                _trayBoldFont = Theme.GetCachedFont(9f, FontStyle.Bold);
             }
 
             var openItem = new ToolStripMenuItem(I18n.T("بازکردن Antigravity Switcher", "Open Antigravity Switcher"));
@@ -1421,7 +1438,7 @@ namespace AntigravitySwitcher
             try
             {
                 ProfileItem added = null;
-                if (!MutateConfigLocked(cfg => { added = _store.AddBlankProfile(cfg); }, true) || added == null)
+                if (!MutateConfigLocked(cfg => { added = _store.AddBlankProfileNoSave(cfg); }, true) || added == null)
                     return;
                 RefreshProfilesUi(true);
 
@@ -1456,7 +1473,7 @@ namespace AntigravitySwitcher
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 try
                 {
-                    if (!MutateConfigLocked(cfg => { _store.UpdateProfile(cfg, p.Id, p.Name, dlg.ProfileNote, dlg.ProfileColorHex); }, true))
+                    if (!MutateConfigLocked(cfg => { _store.UpdateProfileNoSave(cfg, p.Id, null, dlg.ProfileNote, dlg.ProfileColorHex); }, true))
                         return;
                     RefreshProfilesUi(true);
                 }
@@ -1490,7 +1507,7 @@ namespace AntigravitySwitcher
 
             try
             {
-                if (!MutateConfigLocked(cfg => { _store.RemoveProfileFromList(cfg, p.Id, false); }, true))
+                if (!MutateConfigLocked(cfg => { _store.RemoveProfileFromListNoSave(cfg, p.Id, false); }, true))
                     return;
                 RefreshProfilesUi(true);
             }
@@ -1536,7 +1553,7 @@ namespace AntigravitySwitcher
             bool syncing = _isSyncAllRunning || HasAnySyncing();
             if (syncing)
             {
-                _sectionHint.Font = Theme.CreateFont(8.1f, FontStyle.Bold);
+                _sectionHint.Font = Theme.GetCachedFont(8.1f, FontStyle.Bold);
                 _sectionHint.ForeColor = Theme.AccentAmber;
                 _sectionHint.Text = I18n.T(
                     "⚠ در حال همگام‌سازی سهمیه… لطفاً تا پایان کار با Antigravity کار نکنید.",
@@ -1545,7 +1562,7 @@ namespace AntigravitySwitcher
             }
             else
             {
-                _sectionHint.Font = Theme.CreateFont(8f, FontStyle.Regular);
+                _sectionHint.Font = Theme.GetCachedFont(8f, FontStyle.Regular);
                 _sectionHint.ForeColor = Theme.TextMuted;
                 _sectionHint.Text = I18n.T(
                     "دابل‌کلیک برای سوییچ  •  راست‌کلیک یا «⋯» برای ابزارهای بیشتر",
@@ -1581,10 +1598,16 @@ namespace AntigravitySwitcher
                 return;
             }
             ReloadConfigIfChangedOnDisk(false);
-            SwitcherConfig snapshot = _store.TryReloadExisting() ?? _config;
+            SwitcherConfig snapshot = _store.TryReloadExisting();
+            if (snapshot == null)
+            {
+                string errMsg = I18n.T("فایل تنظیمات قابل خواندن نبود.", "Could not read profiles.json.");
+                if (fromTray) _trayIcon.ShowBalloonTip(3500, "Antigravity Switcher", errMsg, ToolTipIcon.Warning);
+                else ModernDialog.ShowInfo(this, Text, errMsg, ModernDialogKind.Warning);
+                return;
+            }
             _isSwitchRunning = true;
             UpdateSyncButtonEnabled();
-            UpdateCardsSyncAvailability();
 
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -1636,7 +1659,7 @@ namespace AntigravitySwitcher
                                     }
                                     else
                                     {
-                                        ModernDialog.ShowInfo(this, Text, error, ModernDialogKind.Warning);
+                                        ModernDialog.ShowInfo(Visible ? (IWin32Window)this : null, Text, error, ModernDialogKind.Warning);
                                     }
                                 }
                                 RefreshProfilesUi(true);
@@ -1712,7 +1735,7 @@ namespace AntigravitySwitcher
                                     UpdateCardsSyncAvailability();
                                     if (!string.IsNullOrEmpty(err))
                                     {
-                                        ModernDialog.ShowInfo(this, I18n.T("به‌روزرسانی سهمیه", "Refresh Quota"), err, ModernDialogKind.Warning);
+                                        ModernDialog.ShowInfo(Visible ? (IWin32Window)this : null, I18n.T("به‌روزرسانی سهمیه", "Refresh Quota"), err, ModernDialogKind.Warning);
                                     }
                                 }
                             }));
@@ -1765,12 +1788,13 @@ namespace AntigravitySwitcher
                         string targetId = entry.Key;
                         string targetDisplay = entry.Value;
                         if (IsDisposed || !IsHandleCreated) return;
+                        AddSyncingId(targetId);
                         try
                         {
                             BeginInvoke(new Action(() =>
                             {
-                                AddSyncingId(targetId);
                                 SetCardSyncingState(targetId, true);
+                                UpdateSectionHint();
                                 UpdateCardsSyncAvailability();
                             }));
                         }
@@ -1862,10 +1886,10 @@ namespace AntigravitySwitcher
                                     summary += "\n\n" + string.Join("\n", failedNotes.ToArray());
                                 }
                                 ModernDialog.ShowInfo(
-                                    this,
+                                    Visible ? (IWin32Window)this : null,
                                     I18n.T("همگام‌سازی همه", "Sync All"),
                                     summary,
-                                    okCount > 0 ? ModernDialogKind.Success : ModernDialogKind.Warning
+                                    (okCount > 0 && skipCount == 0) ? ModernDialogKind.Success : ModernDialogKind.Warning
                                 );
                             }));
                         }
@@ -1918,7 +1942,10 @@ namespace AntigravitySwitcher
             {
                 string switcherExe = Application.ExecutablePath;
                 string created = ShortcutHelper.CreateProfileShortcut(p, switcherExe, onStartMenu);
-                ModernDialog.ShowInfo(this, Text, I18n.T("شورتکات ساخته شد:\n", "Shortcut created:\n") + created,
+                string shown = _config.PrivacyMode
+                    ? (Path.GetDirectoryName(created) ?? created)
+                    : created;
+                ModernDialog.ShowInfo(this, Text, I18n.T("شورتکات ساخته شد:\n", "Shortcut created:\n") + shown,
                     ModernDialogKind.Success);
             }
             catch (Exception ex)
@@ -1964,7 +1991,7 @@ namespace AntigravitySwitcher
             menu.ShowImageMargin = false;
 
             var updateItem = new ToolStripMenuItem(I18n.T("به‌روزرسانی شورتکات در Antigravity", "Update Shortcut in Antigravity"));
-            updateItem.Font = Theme.CreateFont(9f, FontStyle.Bold);
+            updateItem.Font = Theme.GetCachedFont(9f, FontStyle.Bold);
             updateItem.Click += (s, e) => InstallAntigravityPlugin();
             menu.Items.Add(updateItem);
 
@@ -1974,7 +2001,11 @@ namespace AntigravitySwitcher
                 try
                 {
                     string dir = PluginInstaller.GetPluginDir();
-                    if (Directory.Exists(dir)) Process.Start("explorer.exe", "\"" + dir + "\"");
+                    if (Directory.Exists(dir))
+                    {
+                        string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                        Process.Start(File.Exists(explorerExe) ? explorerExe : "explorer.exe", "\"" + dir + "\"");
+                    }
                 }
                 catch { }
             };
@@ -2061,7 +2092,8 @@ namespace AntigravitySwitcher
             try
             {
                 _store.EnsureDirectories();
-                Process.Start("explorer.exe", "\"" + _store.RootDir + "\"");
+                string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                Process.Start(File.Exists(explorerExe) ? explorerExe : "explorer.exe", "\"" + _store.RootDir + "\"");
             }
             catch (Exception ex)
             {
@@ -2094,6 +2126,8 @@ namespace AntigravitySwitcher
             Activate();
         }
 
+        private bool _resourcesDisposed;
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (!_allowExit && _config.CloseToTray && e.CloseReason == CloseReason.UserClosing)
@@ -2110,32 +2144,62 @@ namespace AntigravitySwitcher
                 e.Cancel = true;
                 return;
             }
-            Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
-            _statusTimer.Stop();
-            _statusTimer.Dispose();
-            if (_showWindowWaitHandle != null)
-            {
-                try { _showWindowWaitHandle.Unregister(null); } catch { }
-                _showWindowWaitHandle = null;
-            }
-            if (_showWindowEvent != null)
-            {
-                try { _showWindowEvent.Dispose(); } catch { }
-            }
-            if (_trayIcon != null)
-            {
-                _trayIcon.Visible = false;
-                _trayIcon.Dispose();
-            }
-            if (_trayMenu != null) _trayMenu.Dispose();
-            if (_trayBoldFont != null) _trayBoldFont.Dispose();
-            if (_logoBox != null && _logoBox.Image != null)
-            {
-                _logoBox.Image.Dispose();
-                _logoBox.Image = null;
-            }
-            if (_appIcon != null) _appIcon.Dispose();
             base.OnFormClosing(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && !_resourcesDisposed)
+            {
+                _resourcesDisposed = true;
+                Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
+                if (_statusTimer != null)
+                {
+                    try { _statusTimer.Stop(); } catch { }
+                    try { _statusTimer.Dispose(); } catch { }
+                }
+                if (_showWindowWaitHandle != null)
+                {
+                    try
+                    {
+                        using (var done = new System.Threading.ManualResetEvent(false))
+                        {
+                            _showWindowWaitHandle.Unregister(done);
+                            done.WaitOne(500);
+                        }
+                    }
+                    catch { }
+                    _showWindowWaitHandle = null;
+                }
+                if (_showWindowEvent != null)
+                {
+                    try { _showWindowEvent.Dispose(); } catch { }
+                }
+                if (_trayIcon != null)
+                {
+                    try { _trayIcon.Visible = false; } catch { }
+                    try { _trayIcon.Dispose(); } catch { }
+                }
+                if (_trayMenu != null)
+                {
+                    try { _trayMenu.Dispose(); } catch { }
+                }
+                if (_trayBoldFont != null)
+                {
+                    try { _trayBoldFont.Dispose(); } catch { }
+                }
+                if (_logoBox != null && _logoBox.Image != null)
+                {
+                    try { _logoBox.Image.Dispose(); } catch { }
+                    _logoBox.Image = null;
+                }
+                if (_appIcon != null)
+                {
+                    try { Icon = null; } catch { }
+                    try { _appIcon.Dispose(); } catch { }
+                }
+            }
+            base.Dispose(disposing);
         }
     }
 }

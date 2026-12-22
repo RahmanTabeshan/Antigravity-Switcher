@@ -121,7 +121,7 @@ namespace AntigravitySwitcher
                 }
                 if (_moreBtnRect.Contains(e.Location))
                 {
-                    int mx = I18n.IsRtl ? _moreBtnRect.Left : (_moreBtnRect.Right - 160);
+                    int mx = I18n.IsRtl ? _moreBtnRect.Left : _moreBtnRect.Right;
                     var pt = PointToScreen(new Point(mx, _moreBtnRect.Bottom + 4));
                     if (MenuRequested != null) MenuRequested(this, pt);
                     return;
@@ -139,6 +139,7 @@ namespace AntigravitySwitcher
         {
             if (e.Button == MouseButtons.Left &&
                 (_primaryBtnRect.IsEmpty || !_primaryBtnRect.Contains(e.Location)) &&
+                (_modelsPillRect.IsEmpty || !_modelsPillRect.Contains(e.Location)) &&
                 !_refreshBtnRect.Contains(e.Location) &&
                 !_moreBtnRect.Contains(e.Location))
             {
@@ -393,10 +394,12 @@ namespace AntigravitySwitcher
 
         private void DrawQuotaBar(Graphics g, Rectangle bounds, string title, QuotaBucket bucket, bool rtl)
         {
-            double frac = Math.Max(0, Math.Min(1, bucket.RemainingFraction));
-            int pct = bucket.RemainingFraction >= 0 ? (int)Math.Round(frac * 100.0) : 0;
-            Color fill = Theme.QuotaColor(frac);
-            string resetText = Theme.FormatCountdown(bucket.ResetTime);
+            bool invalid = bucket == null || double.IsNaN(bucket.RemainingFraction) || double.IsInfinity(bucket.RemainingFraction) || bucket.RemainingFraction < 0;
+            double frac = invalid ? 0 : Math.Max(0, Math.Min(1, bucket.RemainingFraction));
+            int pct = invalid ? -1 : (int)Math.Round(frac * 100.0);
+            Color fill = invalid ? Theme.TextMuted : Theme.QuotaColor(frac);
+            string pctText = invalid ? "—" : (pct + "%");
+            string resetText = bucket != null ? Theme.FormatCountdown(bucket.ResetTime) : "";
             string combinedTitle = string.IsNullOrEmpty(resetText) ? title : (title + " • " + resetText);
 
             using (Font fLabel = Theme.CreateFont(8.1f, FontStyle.Regular))
@@ -404,17 +407,17 @@ namespace AntigravitySwitcher
             {
                 if (rtl)
                 {
-                    TextRenderer.DrawText(g, pct + "%", fPct, new Rectangle(bounds.X, bounds.Y, 46, 17),
-                        fill, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-                    TextRenderer.DrawText(g, combinedTitle, fLabel, new Rectangle(bounds.X + 44, bounds.Y, bounds.Width - 44, 17),
-                        Theme.TextSecondary, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis);
+                    TextRenderer.DrawText(g, pctText, fPct, new Rectangle(bounds.X, bounds.Y, 46, 17),
+                        fill, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                    TextRenderer.DrawText(g, combinedTitle, fLabel, new Rectangle(bounds.X + 48, bounds.Y, Math.Max(20, bounds.Width - 48), 17),
+                        Theme.TextSecondary, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 }
                 else
                 {
-                    TextRenderer.DrawText(g, combinedTitle, fLabel, new Rectangle(bounds.X, bounds.Y, bounds.Width - 46, 17),
-                        Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                    TextRenderer.DrawText(g, pct + "%", fPct, new Rectangle(bounds.Right - 46, bounds.Y, 46, 17),
-                        fill, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                    TextRenderer.DrawText(g, combinedTitle, fLabel, new Rectangle(bounds.X, bounds.Y, Math.Max(20, bounds.Width - 48), 17),
+                        Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    TextRenderer.DrawText(g, pctText, fPct, new Rectangle(bounds.Right - 46, bounds.Y, 46, 17),
+                        fill, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 }
             }
 

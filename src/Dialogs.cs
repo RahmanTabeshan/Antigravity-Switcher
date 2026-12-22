@@ -10,8 +10,28 @@ namespace AntigravitySwitcher
 {
     internal sealed class ColorSwatchControl : Control
     {
+        private sealed class SwatchAccessibleObject : ControlAccessibleObject
+        {
+            private readonly ColorSwatchControl _owner;
+            public SwatchAccessibleObject(ColorSwatchControl owner) : base(owner) { _owner = owner; }
+            public override AccessibleStates State
+            {
+                get
+                {
+                    AccessibleStates st = base.State;
+                    if (_owner.Selected) st |= AccessibleStates.Checked;
+                    return st;
+                }
+            }
+        }
+
         public string ColorHex { get; set; }
         public bool Selected { get; set; }
+
+        protected override AccessibleObject CreateAccessibilityInstance()
+        {
+            return new SwatchAccessibleObject(this);
+        }
 
         public ColorSwatchControl()
         {
@@ -96,7 +116,7 @@ namespace AntigravitySwitcher
             BackColor = Theme.BgWindow;
             ForeColor = Theme.TextPrimary;
             ClientSize = new Size(410, 260);
-            Font = Theme.CreateFont(9.5f, FontStyle.Regular);
+            Font = Theme.GetCachedFont(9.5f, FontStyle.Regular);
             RightToLeft = RightToLeft.No;
             RightToLeftLayout = false;
 
@@ -111,7 +131,7 @@ namespace AntigravitySwitcher
                 Text = titleText,
                 Location = new Point(22, 18),
                 Size = new Size(366, 26),
-                Font = Theme.CreateMonoFont(11f, FontStyle.Bold),
+                Font = Theme.GetCachedMonoFont(11f, FontStyle.Bold),
                 ForeColor = Theme.TextPrimary,
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true
@@ -122,7 +142,7 @@ namespace AntigravitySwitcher
                 Text = I18n.T("نام نمایشی به‌صورت خودکار از جیمیل Antigravity خوانده می‌شود.", "Display name is read automatically from Antigravity's Gmail."),
                 Location = new Point(22, 44),
                 Size = new Size(366, 22),
-                Font = Theme.CreateFont(8.5f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(8.5f, FontStyle.Regular),
                 ForeColor = Theme.TextMuted,
                 RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No,
                 TextAlign = ContentAlignment.MiddleLeft
@@ -133,7 +153,7 @@ namespace AntigravitySwitcher
                 Text = I18n.T("برچسب یا یادداشت کوتاه (اختیاری — مثلاً کار، شخصی):", "Short tag or note (optional — e.g., Work, Personal):"),
                 Location = new Point(22, 78),
                 Size = new Size(366, 22),
-                Font = Theme.CreateFont(9f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(9f, FontStyle.Regular),
                 ForeColor = Theme.TextSecondary,
                 RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No,
                 TextAlign = ContentAlignment.MiddleLeft
@@ -160,9 +180,10 @@ namespace AntigravitySwitcher
                 BackColor = Theme.BgInput,
                 ForeColor = Theme.TextPrimary,
                 Dock = DockStyle.Fill,
-                Font = Theme.CreateFont(9.5f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(9.5f, FontStyle.Regular),
                 RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No,
                 Text = profile.Description ?? "",
+                MaxLength = 120,
                 AccessibleName = I18n.T("یادداشت پروفایل", "Profile note")
             };
             noteFrame.Controls.Add(_noteBox);
@@ -172,7 +193,7 @@ namespace AntigravitySwitcher
                 Text = I18n.T("رنگ نشانگر کارت:", "Card accent color:"),
                 Location = new Point(22, 150),
                 Size = new Size(366, 22),
-                Font = Theme.CreateFont(9f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(9f, FontStyle.Regular),
                 ForeColor = Theme.TextSecondary,
                 RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No,
                 TextAlign = ContentAlignment.MiddleLeft
@@ -251,7 +272,7 @@ namespace AntigravitySwitcher
             BackColor = Theme.BgWindow;
             ForeColor = Theme.TextPrimary;
             ClientSize = new Size(520, 440);
-            Font = Theme.CreateFont(9.5f, FontStyle.Regular);
+            Font = Theme.GetCachedFont(9.5f, FontStyle.Regular);
             RightToLeft = RightToLeft.No;
             RightToLeftLayout = false;
 
@@ -280,7 +301,7 @@ namespace AntigravitySwitcher
                 Text = title,
                 Location = new Point(22, 12),
                 Size = new Size(476, 26),
-                Font = Theme.CreateMonoFont(11.5f, FontStyle.Bold),
+                Font = Theme.GetCachedMonoFont(11.5f, FontStyle.Bold),
                 ForeColor = Theme.TextPrimary,
                 AutoEllipsis = true
             };
@@ -294,7 +315,7 @@ namespace AntigravitySwitcher
                 Text = syncedText,
                 Location = new Point(22, 38),
                 Size = new Size(476, 20),
-                Font = Theme.CreateFont(8.5f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(8.5f, FontStyle.Regular),
                 ForeColor = Theme.TextMuted,
                 RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No,
                 TextAlign = ContentAlignment.MiddleLeft
@@ -321,7 +342,7 @@ namespace AntigravitySwitcher
                     Location = new Point(20, 50),
                     Size = new Size(460, 70),
                     ForeColor = Theme.TextSecondary,
-                    Font = Theme.CreateFont(9.5f, FontStyle.Regular),
+                    Font = Theme.GetCachedFont(9.5f, FontStyle.Regular),
                     RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No,
                     TextAlign = ContentAlignment.MiddleCenter
                 };
@@ -350,7 +371,7 @@ namespace AntigravitySwitcher
                         Text = I18n.T("مدل‌های در دسترس (", "Available models (") + distinctModels.Count + "):",
                         Location = new Point(20, y + 4),
                         Size = new Size(462, 24),
-                        Font = Theme.CreateFont(9.2f, FontStyle.Bold),
+                        Font = Theme.GetCachedFont(9.2f, FontStyle.Bold),
                         ForeColor = Theme.TextPrimary,
                         RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No,
                         TextAlign = ContentAlignment.MiddleLeft
@@ -452,30 +473,32 @@ namespace AntigravitySwitcher
                 foreach (QuotaBucket b in _group.Buckets)
                 {
                     if (b == null) continue;
-                    double frac = Math.Max(0, Math.Min(1, b.RemainingFraction));
-                    int pct = b.RemainingFraction >= 0 ? (int)Math.Round(frac * 100.0) : 0;
-                    Color fillColor = Theme.QuotaColor(frac);
+                    bool invalid = double.IsNaN(b.RemainingFraction) || double.IsInfinity(b.RemainingFraction) || b.RemainingFraction < 0;
+                    double frac = invalid ? 0 : Math.Max(0, Math.Min(1, b.RemainingFraction));
+                    int pct = invalid ? -1 : (int)Math.Round(frac * 100.0);
+                    Color fillColor = invalid ? Theme.TextMuted : Theme.QuotaColor(frac);
+                    string pctText = invalid ? "—" : (pct + "%");
 
                     string winName = string.Equals(b.Window, "5h", StringComparison.OrdinalIgnoreCase)
                         ? I18n.T("سهمیهٔ ۵ ساعته", "5h Quota")
-                        : (string.Equals(b.Window, "weekly", StringComparison.OrdinalIgnoreCase) ? I18n.T("سهمیهٔ هفتگی", "Weekly Quota") : b.Name);
+                        : (string.Equals(b.Window, "weekly", StringComparison.OrdinalIgnoreCase) ? I18n.T("سهمیهٔ هفتگی", "Weekly Quota") : (b.Name ?? ""));
                     string resetText = Theme.FormatCountdown(b.ResetTime);
 
                     if (rtl)
                     {
-                        TextRenderer.DrawText(g, pct + "%", fPct, new Rectangle(14, y, 52, 18),
-                            fillColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-                        TextRenderer.DrawText(g, resetText, fLabel, new Rectangle(64, y, 190, 18),
-                            Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis);
+                        TextRenderer.DrawText(g, pctText, fPct, new Rectangle(14, y, 50, 18),
+                            fillColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                        TextRenderer.DrawText(g, resetText, fLabel, new Rectangle(68, y, Math.Max(40, Width - 262), 18),
+                            Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                         TextRenderer.DrawText(g, winName, fLabel, new Rectangle(Width - 190, y, 176, 18),
-                            Theme.TextSecondary, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft);
+                            Theme.TextSecondary, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.NoPrefix);
                     }
                     else
                     {
                         TextRenderer.DrawText(g, winName, fLabel, new Rectangle(14, y, 160, 18),
-                            Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-                        TextRenderer.DrawText(g, resetText, fLabel, new Rectangle(174, y, Width - 240, 18),
-                            Theme.TextMuted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                            Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                        TextRenderer.DrawText(g, resetText, fLabel, new Rectangle(174, y, Math.Max(40, Width - 240), 18),
+                            Theme.TextMuted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                         TextRenderer.DrawText(g, pct + "%", fPct, new Rectangle(Width - 62, y, 48, 18),
                             fillColor, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
                     }
@@ -513,7 +536,7 @@ namespace AntigravitySwitcher
             Text = text;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer, true);
-            Font = Theme.CreateMonoFont(8.2f, FontStyle.Regular);
+            Font = Theme.GetCachedMonoFont(8.2f, FontStyle.Regular);
             Size sz = TextRenderer.MeasureText(text, Font);
             Size = new Size(sz.Width + 18, 26);
             Margin = new Padding(0, 0, 6, 6);
@@ -568,7 +591,7 @@ namespace AntigravitySwitcher
             ShowInTaskbar = false;
             BackColor = Theme.BgWindow;
             ForeColor = Theme.TextPrimary;
-            Font = Theme.CreateFont(9.2f, FontStyle.Regular);
+            Font = Theme.GetCachedFont(9.2f, FontStyle.Regular);
             RightToLeft = RightToLeft.No;
             RightToLeftLayout = false;
 
@@ -626,7 +649,9 @@ namespace AntigravitySwitcher
                 );
             }
             int msgHeight = Math.Max(42, measured.Height + 6);
-            int bodyHeight = Math.Max(iconSize + 36, msgHeight + 64);
+            int maxBodyHeight = Math.Max(220, (int)(Screen.PrimaryScreen.WorkingArea.Height * 0.6));
+            bool needsScroll = (msgHeight + 64) > maxBodyHeight;
+            int bodyHeight = Math.Min(maxBodyHeight, Math.Max(iconSize + 36, msgHeight + 64));
             int footerHeight = 60;
 
             ClientSize = new Size(dlgWidth, bodyHeight + footerHeight);
@@ -634,8 +659,13 @@ namespace AntigravitySwitcher
             var bodyPanel = new Panel
             {
                 Dock = DockStyle.Fill,
-                BackColor = Theme.BgWindow
+                BackColor = Theme.BgWindow,
+                AutoScroll = needsScroll
             };
+            if (needsScroll)
+            {
+                bodyPanel.AutoScrollMinSize = new Size(0, msgHeight + 64);
+            }
             Theme.EnableDoubleBuffering(bodyPanel);
 
             int iconX = rtl ? (dlgWidth - pad - iconSize) : pad;
@@ -732,7 +762,7 @@ namespace AntigravitySwitcher
                     HoverFillColor = confirmHover,
                     BorderColor = confirmFill,
                     TextColor = Color.White,
-                    Font = Theme.CreateFont(9.2f, FontStyle.Bold),
+                    Font = Theme.GetCachedFont(9.2f, FontStyle.Bold),
                     CornerRadius = 9,
                     RtlText = rtl,
                     DialogResult = DialogResult.Yes
@@ -748,7 +778,7 @@ namespace AntigravitySwitcher
                     HoverFillColor = Theme.BgCardHover,
                     BorderColor = Theme.BorderStrong,
                     TextColor = Theme.TextSecondary,
-                    Font = Theme.CreateFont(9.2f, FontStyle.Bold),
+                    Font = Theme.GetCachedFont(9.2f, FontStyle.Bold),
                     CornerRadius = 9,
                     RtlText = rtl,
                     DialogResult = DialogResult.No
@@ -778,7 +808,7 @@ namespace AntigravitySwitcher
                     HoverFillColor = confirmHover,
                     BorderColor = confirmFill,
                     TextColor = Color.White,
-                    Font = Theme.CreateFont(9.2f, FontStyle.Bold),
+                    Font = Theme.GetCachedFont(9.2f, FontStyle.Bold),
                     CornerRadius = 9,
                     RtlText = rtl,
                     DialogResult = DialogResult.OK
@@ -913,17 +943,27 @@ namespace AntigravitySwitcher
             ShowInTaskbar = false;
             BackColor = Theme.BgWindow;
             ForeColor = Theme.TextPrimary;
-            ClientSize = new Size(520, 448);
-            Font = Theme.CreateFont(9.5f, FontStyle.Regular);
+            ClientSize = new Size(520, 466);
+            Font = Theme.GetCachedFont(9.5f, FontStyle.Regular);
             RightToLeft = RightToLeft.No;
             RightToLeftLayout = false;
 
-            Load += (s, e) => Theme.ApplyDarkTitleBar(this);
+            Load += (s, e) =>
+            {
+                if (Owner == null)
+                {
+                    StartPosition = FormStartPosition.CenterScreen;
+                    ShowInTaskbar = true;
+                    try { Icon = Theme.LoadAppIcon(); } catch { }
+                    CenterToScreen();
+                }
+                Theme.ApplyDarkTitleBar(this);
+            };
 
             var header = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 82,
+                Height = 86,
                 BackColor = Theme.BgHeader
             };
             header.Paint += (s, e) =>
@@ -942,7 +982,7 @@ namespace AntigravitySwitcher
                 ),
                 Location = new Point(22, 12),
                 Size = new Size(476, 26),
-                Font = Theme.CreateFont(11.5f, FontStyle.Bold),
+                Font = Theme.GetCachedFont(11.5f, FontStyle.Bold),
                 ForeColor = Theme.AccentRed,
                 RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
                 TextAlign = ContentAlignment.MiddleLeft
@@ -956,7 +996,7 @@ namespace AntigravitySwitcher
                 ),
                 Location = new Point(22, 39),
                 Size = new Size(476, 20),
-                Font = Theme.CreateFont(8.4f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(8.4f, FontStyle.Regular),
                 ForeColor = Theme.TextSecondary,
                 RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
                 TextAlign = ContentAlignment.MiddleLeft
@@ -965,9 +1005,9 @@ namespace AntigravitySwitcher
             var lblMode = new Label
             {
                 Text = modeLabel,
-                Location = new Point(22, 58),
+                Location = new Point(22, 62),
                 Size = new Size(476, 18),
-                Font = Theme.CreateFont(7.8f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(7.8f, FontStyle.Regular),
                 ForeColor = Theme.TextMuted,
                 RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
                 TextAlign = ContentAlignment.MiddleLeft
@@ -991,7 +1031,7 @@ namespace AntigravitySwitcher
                 ),
                 Location = new Point(22, 10),
                 Size = new Size(476, 22),
-                Font = Theme.CreateFont(8.8f, FontStyle.Bold),
+                Font = Theme.GetCachedFont(8.8f, FontStyle.Bold),
                 ForeColor = Theme.TextPrimary,
                 RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
                 TextAlign = ContentAlignment.MiddleLeft
@@ -1021,7 +1061,7 @@ namespace AntigravitySwitcher
                 ScrollBars = ScrollBars.Vertical,
                 BackColor = Theme.BgInput,
                 ForeColor = Theme.TextPrimary,
-                Font = Theme.CreateFont(8.6f, FontStyle.Regular),
+                Font = Theme.GetCachedFont(8.6f, FontStyle.Regular),
                 Text = string.IsNullOrWhiteSpace(info.ReleaseNotes)
                     ? I18n.T("جزئیات تغییرات در صفحهٔ GitHub Release موجود است.", "See the GitHub Release page for full details.")
                     : info.ReleaseNotes,
@@ -1031,20 +1071,23 @@ namespace AntigravitySwitcher
 
             _lblStatus = new Label
             {
-                Location = new Point(22, 254),
-                Size = new Size(476, 20),
-                Font = Theme.CreateFont(8.2f, FontStyle.Regular),
+                Location = new Point(22, 252),
+                Size = new Size(476, 36),
+                Font = Theme.GetCachedFont(8.2f, FontStyle.Regular),
                 ForeColor = Theme.TextSecondary,
                 RightToLeft = rtl ? RightToLeft.Yes : RightToLeft.No,
-                TextAlign = ContentAlignment.MiddleLeft,
+                TextAlign = ContentAlignment.TopLeft,
+                UseMnemonic = false,
                 Text = ""
             };
 
             _progressBar = new Panel
             {
-                Location = new Point(22, 278),
+                Location = new Point(22, 294),
                 Size = new Size(476, 10),
                 BackColor = Color.Transparent,
+                AccessibleRole = AccessibleRole.ProgressBar,
+                AccessibleName = I18n.T("پیشرفت دانلود", "Download progress"),
                 Visible = false
             };
             Theme.EnableDoubleBuffering(_progressBar);
@@ -1110,35 +1153,38 @@ namespace AntigravitySwitcher
 
             string targetUrl = isInstalled ? info.SetupDownloadUrl : info.PortableDownloadUrl;
             long targetSize = isInstalled ? info.SetupSizeBytes : info.PortableSizeBytes;
-            _canAutoInstall = !string.IsNullOrEmpty(targetUrl) && !string.IsNullOrEmpty(info.ChecksumsDownloadUrl);
+            _canAutoInstall = info.IsUpdateAvailable &&
+                              !string.IsNullOrEmpty(targetUrl) &&
+                              !string.IsNullOrEmpty(info.ChecksumsDownloadUrl) &&
+                              !string.IsNullOrEmpty(info.ChecksumsSigDownloadUrl);
 
             lblPrompt.Text = _canAutoInstall
                 ? I18n.T(
-                    "آیا مایلید این آپدیت با تأیید امنیتی SHA-256 دانلود و نصب شود؟",
-                    "Download and install this update with SHA-256 verification?"
+                    "آیا مایلید این آپدیت با تأیید امضای دیجیتال و SHA-256 دانلود و نصب شود؟",
+                    "Download and install this update with signature & SHA-256 verification?"
                 )
                 : I18n.T(
                     "نصب خودکار برای این نسخه در دسترس نیست؛ می‌توانید از صفحهٔ انتشار دانلود کنید.",
                     "Automatic install is unavailable for this release; please download from the Release Page."
                 );
 
-            string sizeStr = UpdateChecker.FormatFileSize(targetSize);
-            _btnInstall = new ModernButton
-            {
-                Text = I18n.T("دانلود و نصب", "Download & Install") + (sizeStr.Length > 0 ? " (" + sizeStr + ")" : ""),
-                Size = new Size(188, 36),
-                FillColor = Theme.PrimaryGreenFill,
-                HoverFillColor = Theme.PrimaryGreenHover,
-                BorderColor = Theme.PrimaryGreenFill,
-                TextColor = Color.White,
-                Font = Theme.CreateFont(8.8f, FontStyle.Bold),
-                CornerRadius = 9,
-                RtlText = rtl,
-                Enabled = _canAutoInstall
-            };
-            _btnInstall.Click += (s, e) => StartInAppUpdate(isInstalled);
             if (_canAutoInstall)
             {
+                string sizeStr = UpdateChecker.FormatFileSize(targetSize);
+                _btnInstall = new ModernButton
+                {
+                    Text = I18n.T("دانلود و نصب", "Download & Install") + (sizeStr.Length > 0 ? " (" + sizeStr + ")" : ""),
+                    Size = new Size(188, 36),
+                    FillColor = Theme.PrimaryGreenFill,
+                    HoverFillColor = Theme.PrimaryGreenHover,
+                    BorderColor = Theme.PrimaryGreenFill,
+                    TextColor = Color.White,
+                    Font = Theme.GetCachedFont(8.8f, FontStyle.Bold),
+                    CornerRadius = 9,
+                    RtlText = rtl,
+                    Enabled = true
+                };
+                _btnInstall.Click += (s, e) => StartInAppUpdate(isInstalled);
                 placeBtn(_btnInstall);
                 AcceptButton = _btnInstall;
             }
@@ -1146,8 +1192,8 @@ namespace AntigravitySwitcher
             {
                 _lblStatus.ForeColor = Theme.AccentAmber;
                 _lblStatus.Text = I18n.T(
-                    "بستهٔ خودکار یا فایل SHA256SUMS.txt برای این نسخه پیدا نشد.",
-                    "Auto-update package or SHA256SUMS.txt was not found for this release."
+                    "بستهٔ خودکار، SHA256SUMS.txt یا امضای دیجیتال SHA256SUMS.txt.sig برای این نسخه پیدا نشد.",
+                    "Auto-update package, SHA256SUMS.txt, or SHA256SUMS.txt.sig was not found for this release."
                 );
             }
 
@@ -1159,7 +1205,7 @@ namespace AntigravitySwitcher
                 HoverFillColor = Theme.BgCardHover,
                 BorderColor = Theme.BorderStrong,
                 TextColor = Theme.AccentCyan,
-                Font = Theme.CreateFont(8.6f, FontStyle.Bold),
+                Font = Theme.GetCachedFont(8.6f, FontStyle.Bold),
                 CornerRadius = 9,
                 RtlText = rtl
             };
@@ -1175,7 +1221,7 @@ namespace AntigravitySwitcher
                 HoverFillColor = Theme.BgCardHover,
                 BorderColor = Theme.Border,
                 TextColor = Theme.TextSecondary,
-                Font = Theme.CreateFont(8.6f, FontStyle.Bold),
+                Font = Theme.GetCachedFont(8.6f, FontStyle.Bold),
                 CornerRadius = 9,
                 RtlText = rtl
             };
@@ -1184,6 +1230,8 @@ namespace AntigravitySwitcher
                 if (_isDownloading)
                 {
                     _cancelRequested = true;
+                    _btnClose.Enabled = false;
+                    UpdateChecker.AbortActiveDownload();
                     _lblStatus.Text = I18n.T("در حال لغو دانلود…", "Cancelling download…");
                 }
                 else
@@ -1239,6 +1287,8 @@ namespace AntigravitySwitcher
             long assetSize = isInstalled ? _info.SetupSizeBytes : _info.PortableSizeBytes;
             string checksumsUrl = _info.ChecksumsDownloadUrl;
             long checksumsSize = _info.ChecksumsSizeBytes;
+            string checksumsSigUrl = _info.ChecksumsSigDownloadUrl;
+            long checksumsSigSize = _info.ChecksumsSigSizeBytes;
 
             _isDownloading = true;
             _cancelRequested = false;
@@ -1247,6 +1297,7 @@ namespace AntigravitySwitcher
             _progressBar.Invalidate();
             _btnInstall.Enabled = false;
             _btnPage.Enabled = false;
+            _btnClose.Enabled = true;
             _btnClose.Text = I18n.T("لغو", "Cancel");
             _lblStatus.ForeColor = Theme.TextSecondary;
             _lblStatus.Text = I18n.T("در حال دانلود نسخهٔ v" + _info.LatestVersion + "…", "Downloading v" + _info.LatestVersion + "…");
@@ -1257,6 +1308,7 @@ namespace AntigravitySwitcher
                 string err = null;
                 bool readyToLaunch = false;
                 string stagedExe = null;
+                string expectedHash = null;
 
                 try
                 {
@@ -1264,13 +1316,29 @@ namespace AntigravitySwitcher
                     lock (_tempDirLock) { _tempDir = tempDir; }
 
                     string sumsPath = Path.Combine(tempDir, "SHA256SUMS.txt");
-                    if (!UpdateChecker.DownloadFileWithProgress(checksumsUrl, sumsPath, checksumsSize, null, () => _cancelRequested, out err))
+                    if (!UpdateChecker.DownloadFileWithProgress(checksumsUrl, sumsPath, checksumsSize, UpdateChecker.MaxChecksumsBytes, null, () => _cancelRequested, out err))
                     {
                         return;
                     }
 
-                    var sums = UpdateChecker.ParseSha256Sums(File.ReadAllText(sumsPath, System.Text.Encoding.UTF8));
-                    string expectedHash;
+                    string sigPath = Path.Combine(tempDir, "SHA256SUMS.txt.sig");
+                    if (!UpdateChecker.DownloadFileWithProgress(checksumsSigUrl, sigPath, checksumsSigSize, UpdateChecker.MaxSignatureBytes, null, () => _cancelRequested, out err))
+                    {
+                        return;
+                    }
+
+                    byte[] sumsRawBytes = File.ReadAllBytes(sumsPath);
+                    string sigText = File.ReadAllText(sigPath, System.Text.Encoding.UTF8);
+                    if (!UpdateChecker.VerifyDetachedRsaSignature(sumsRawBytes, sigText, UpdateChecker.PinnedReleasePublicKeyXml))
+                    {
+                        err = I18n.T(
+                            "امضای دیجیتال انتشار (SHA256SUMS.txt.sig) نامعتبر است؛ نصب خودکار برای ایمنی متوقف شد. لطفاً از صفحهٔ انتشار بررسی کنید.",
+                            "Release signature (SHA256SUMS.txt.sig) verification failed; automatic install aborted for safety. Please check the Release Page."
+                        );
+                        return;
+                    }
+
+                    var sums = UpdateChecker.ParseSha256Sums(System.Text.Encoding.UTF8.GetString(sumsRawBytes));
                     if (!sums.TryGetValue(assetName, out expectedHash))
                     {
                         err = I18n.T(
@@ -1293,10 +1361,12 @@ namespace AntigravitySwitcher
                                 {
                                     BeginInvoke(new Action(() =>
                                     {
+                                        if (IsDisposed || Disposing || _cancelRequested) return;
                                         _progressPct = pct >= 0 ? pct : 0;
                                         _progressBar.Invalidate();
+                                        string sizeProg = "\u200E" + UpdateChecker.FormatFileSize(rec) + " / " + UpdateChecker.FormatFileSize(total) + "\u200E";
                                         string label = pct >= 0
-                                            ? I18n.T("در حال دانلود نسخهٔ v" + _info.LatestVersion + "… ", "Downloading v" + _info.LatestVersion + "… ") + pct + "% (" + UpdateChecker.FormatFileSize(rec) + " / " + UpdateChecker.FormatFileSize(total) + ")"
+                                            ? I18n.T("در حال دانلود نسخهٔ v" + _info.LatestVersion + "… ", "Downloading v" + _info.LatestVersion + "… ") + pct + "% (" + sizeProg + ")"
                                             : I18n.T("در حال دانلود نسخهٔ v" + _info.LatestVersion + "… ", "Downloading v" + _info.LatestVersion + "… ") + UpdateChecker.FormatFileSize(rec);
                                         _lblStatus.Text = label;
                                     }));
@@ -1307,7 +1377,7 @@ namespace AntigravitySwitcher
                         () => _cancelRequested,
                         out err
                     );
-                    if (!downloaded) return;
+                    if (!downloaded || _cancelRequested) return;
 
                     if (!IsDisposed && IsHandleCreated)
                     {
@@ -1315,6 +1385,7 @@ namespace AntigravitySwitcher
                         {
                             BeginInvoke(new Action(() =>
                             {
+                                if (IsDisposed || Disposing || _cancelRequested) return;
                                 _progressPct = 100;
                                 _progressBar.Invalidate();
                                 _lblStatus.Text = I18n.T("در حال بررسی صحت فایل (SHA-256)…", "Verifying file integrity (SHA-256)…");
@@ -1333,6 +1404,17 @@ namespace AntigravitySwitcher
                         return;
                     }
 
+                    // Log Authenticode status without blocking unsigned community builds
+                    int winTrustCode;
+                    bool signed = UpdateChecker.HasTrustedAuthenticodeSignature(stagedExe, out winTrustCode);
+                    Program.LogStep("Update downloaded v" + _info.LatestVersion + " sig=OK sha256=OK authenticode=" + (signed ? "TRUSTED" : ("UNSIGNED_OR_UNTRUSTED(0x" + winTrustCode.ToString("X8") + ")")));
+
+                    if (_cancelRequested)
+                    {
+                        err = I18n.T("دانلود لغو شد.", "Download cancelled.");
+                        return;
+                    }
+
                     readyToLaunch = true;
                 }
                 catch (Exception ex)
@@ -1348,7 +1430,12 @@ namespace AntigravitySwitcher
                             BeginInvoke(new Action(() =>
                             {
                                 _isDownloading = false;
-                                if (readyToLaunch && !string.IsNullOrEmpty(stagedExe))
+                                if (IsDisposed || Disposing)
+                                {
+                                    CleanupTempDir();
+                                    return;
+                                }
+                                if (readyToLaunch && !_cancelRequested && !string.IsNullOrEmpty(stagedExe))
                                 {
                                     // Final safety check before closing and launching updater
                                     if (_canStartInstall != null && !_canStartInstall())
@@ -1375,7 +1462,7 @@ namespace AntigravitySwitcher
                                         }
                                         else
                                         {
-                                            UpdateChecker.LaunchPortableSelfReplace(stagedExe, Application.ExecutablePath, tempDir);
+                                            UpdateChecker.LaunchPortableSelfReplace(stagedExe, Application.ExecutablePath, tempDir, expectedHash);
                                         }
 
                                         Close();
@@ -1391,7 +1478,9 @@ namespace AntigravitySwitcher
                                 else
                                 {
                                     CleanupTempDir();
-                                    ResetUiAfterFailure(err ?? I18n.T("آپدیت ناموفق بود.", "Update failed."));
+                                    ResetUiAfterFailure(err ?? (_cancelRequested
+                                        ? I18n.T("دانلود لغو شد.", "Download cancelled.")
+                                        : I18n.T("آپدیت ناموفق بود.", "Update failed.")));
                                 }
                             }));
                         }
@@ -1411,8 +1500,9 @@ namespace AntigravitySwitcher
         private void ResetUiAfterFailure(string message)
         {
             _progressBar.Visible = false;
-            _btnInstall.Enabled = _canAutoInstall;
+            if (_btnInstall != null) _btnInstall.Enabled = _canAutoInstall;
             _btnPage.Enabled = true;
+            _btnClose.Enabled = true;
             _btnClose.Text = I18n.T("فعلاً نه", "Later");
             _lblStatus.ForeColor = _cancelRequested ? Theme.TextMuted : Theme.AccentAmber;
             _lblStatus.Text = message;
@@ -1447,6 +1537,7 @@ namespace AntigravitySwitcher
             if (_isDownloading && !_launchingUpdate)
             {
                 _cancelRequested = true;
+                UpdateChecker.AbortActiveDownload();
             }
             base.OnFormClosing(e);
         }

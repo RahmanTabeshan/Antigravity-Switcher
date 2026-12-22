@@ -15,7 +15,7 @@
 
   <p>
     <a href="https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest">
-      <img src="https://img.shields.io/badge/Release-v1.16.2-2563EB?style=flat-square" alt="Release" />
+      <img src="https://img.shields.io/badge/Release-v1.22.0-2563EB?style=flat-square" alt="Release" />
     </a>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0891B2?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/.NET%20Framework-4.0%2B-047857?style=flat-square" alt=".NET Framework" />
@@ -39,12 +39,12 @@
 | **سوییچ امن با DPAPI** | نشست‌های `gemini:antigravity` و `gemini:antigravity-unified` در Windows Credential Manager به‌صورت اتمی و با رمزنگاری بومی `CurrentUser` ذخیره و بازیابی می‌شوند |
 | **چت و workspace مشترک** | هر اکانت `--user-data-dir` مجزا در `%LOCALAPPDATA%\AntigravitySwitcher\profiles\` دارد و پوشهٔ `%USERPROFILE%\.gemini\` مشترک می‌ماند |
 | **قفل همزمانی و Rollback** | پیش از جابه‌جایی، قفل `switcher.agylock` گرفته می‌شود و بسته شدن کامل `Antigravity.exe` و `language_server.exe` بررسی می‌شود |
-| **سهمیه و مدل‌های در دسترس** | نمایش سهمیهٔ ۵ ساعته، هفتگی، زمان ریست و مدل‌های پایه از طریق `agy.exe`؛ در صورت خطای `agy.exe` (مثل خطای eligibility/کشور) به‌صورت خودکار از RPC لوکال `language_server` خوانده می‌شود |
-| **به‌روزرسانی تکی و همگانی** | دکمهٔ `↻` داخل کارت هر اکانت (حتی اکانت‌های غیرفعال بدون بستن Antigravity) و دکمهٔ **همگام‌سازی همه** |
+| **سهمیه و مدل‌های در دسترس** | نمایش سهمیهٔ ۵ ساعته، هفتگی، زمان ریست و مدل‌های پایه از طریق `agy.exe`؛ در صورت خطای `agy.exe` (مثل خطای eligibility/کشور) به‌صورت خودکار از یک `language_server.exe` موقت و ایزوله (بدون اسکن حافظه) خوانده می‌شود |
+| **به‌روزرسانی تکی و همگانی** | دکمهٔ `↻` داخل کارت هر اکانت و دکمهٔ **همگام‌سازی همه** (با هشدار عدم کار با Antigravity تا پایان همگام‌سازی) |
 | **افزودن اکانت یک‌کلیکه** | ساخت پروفایل با یک کلیک و تشخیص خودکار آدرس جیمیل پس از ورود در Antigravity |
 | **دوزبانه و چندتم** | پشتیبانی از **English** (پیش‌فرض) و **فارسی (RTL)** + تم **Dark / Light / System** |
 | **حالت مخفی‌سازی (Privacy Mode)** | ماسک کردن آدرس ایمیل‌ها در کارت‌ها و مودال‌ها برای اسکرین‌شات یا اشتراک صفحه |
-| **بررسی و نصب خودکار آپدیت** | بررسی اختیاری هنگام اجرا با چراغ وضعیت سبز/قرمز در هدر، دانلود درون‌برنامه‌ای همراه با تأیید **SHA-256** و نصب/جایگزینی امن (نسخهٔ نصبی و پرتابل) |
+| **بررسی و نصب خودکار آپدیت (امضای RSA-3072 + SHA-256)** | بررسی اختیاری هنگام اجرا با چراغ وضعیت سبز/قرمز در هدر، دانلود درون‌برنامه‌ای همراه با تأیید امضای آفلاین **RSA-3072** (`SHA256SUMS.txt.sig`) و **SHA-256**، و نصب/جایگزینی امن (نسخهٔ نصبی و پرتابل) |
 | **پلاگین اختیاری داخل Antigravity** | دکمهٔ **Add to Antigravity** پلاگین سراسری `account-switcher` را در مسیر رسمی پلاگین‌ها نصب می‌کند (فقط این پلاگین اختیاری نیاز به **Node.js** دارد) |
 
 ---
@@ -53,14 +53,14 @@
 
 از صفحهٔ [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest) دانلود کنید:
 
-1. **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.19.3.exe`
-   - نصب در مسیر ثابت `%LOCALAPPDATA%\Programs\Antigravity Switcher\` بدون نیاز به دسترسی Admin
+1. **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.22.0.exe`
+   - نصب کاملاً per-user (`PrivilegesRequired=lowest`) در مسیر `%LOCALAPPDATA%\Programs\Antigravity Switcher\` بدون نیاز به دسترسی Admin
    - ساخت شورتکات دسکتاپ و منوی استارت با آیکون اختصاصی
-   - گزینهٔ اختیاری **«Add optional shortcut plugin inside Antigravity»** داخل ویزارد نصب (فایل `mcp_config.json` هنگام نصب به‌صورت پویا ساخته می‌شود)
+   - گزینهٔ اختیاری **«Add optional shortcut plugin inside Antigravity»** داخل ویزارد نصب (فایل `mcp_config.json` هنگام انتخاب این گزینه یا وجود پلاگین قبلی ساخته/به‌روز می‌شود)
    - حذف استاندارد از **Add/Remove Programs** (با حفظ اکانت‌ها و پروفایل‌های ذخیره‌شده)
-2. **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.19.3.exe`
+2. **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.22.0.exe`
 
-> **نکته:** صحت فایل‌های دانلودشده را می‌توانید با `SHA256SUMS.txt` در همان Release بررسی کنید. از آنجا که فایل اجرایی این پروژهٔ متن‌باز بدون گواهی امضای کد (Code Signing) است، ممکن است Windows SmartScreen هشدار دهد؛ در این صورت با زدن **More info → Run anyway** اجرا کنید. تغییرات کامل هر نسخه در [CHANGELOG.md](CHANGELOG.md) ثبت شده است.
+> **نکته:** آپدیتر داخلی اکنون پیش از دانلود و اجرای هر نسخه، امضای مستقل **RSA-3072 / SHA-256** (`SHA256SUMS.txt.sig`) را با کلید عمومی پین‌شده داخل برنامه راستی‌آزمایی می‌کند و سپس هش `SHA256SUMS.txt` را می‌سنجد؛ بنابراین حتی در صورت نفوذ به مخزن یا CI، آپدیت جعلی مسدود می‌شود. با این حال چون فایل اجرایی فعلاً بدون گواهی Authenticode است (وضعیت امضا بررسی و لاگ می‌شود)، Windows SmartScreen در اجرای دستی اول ممکن است هشدار دهد که می‌توانید پس از بررسی هش با زدن **More info → Run anyway** ادامه دهید. تغییرات کامل هر نسخه در [CHANGELOG.md](CHANGELOG.md) ثبت شده است.
 
 ---
 
@@ -91,10 +91,10 @@
   - روی دکمهٔ **`↻`** داخل هر کارت بزنید تا فقط سهمیهٔ همان اکانت به‌روزرسانی شود.
   - یا دکمهٔ **Sync All / همگام‌سازی همه** در پایین پنجره را بزنید.
   - با کلیک روی نشانگر تعداد مدل‌ها (مثلاً **`2 models`** / **`2 مدل`**)، پنجرهٔ جزئیات سهمیه و لیست مدل‌ها باز می‌شود.
-- **روش جایگزین خودکار (Fallback):** اگر `agy.exe` خطا بدهد (مثلاً `Eligibility check failed` / کشور پشتیبانی نمی‌شود)، برنامه همان سهمیه را از RPC لوکال `language_server` (`RetrieveUserQuotaSummary` با `forceRefresh`) می‌خواند:
-  - برای **اکانت فعال**: اگر Antigravity با همان پروفایل در حال اجرا باشد، از همان `language_server` در حال اجرا (بدون بستن یا تعویض اعتبارنامه). اگر Antigravity بسته باشد یا با پروفایل دیگری اجرا شود، یک `language_server` موقت و ایزوله با اعتبارنامه‌های زندهٔ همان اکانت فعال اجرا می‌شود (وقتی برنامه‌ای در حال اجرا نیست بدون swap؛ و اگر پروفایل دیگری در حال اجرا باشد، نشست ذخیره‌شدهٔ اکانت فعال موقتاً swap و سپس بازیابی می‌شود).
-  - **اجرای Antigravity با پروفایل دیگر ولی همان اکانت:** اگر Antigravity با دایرکتوری دادهٔ دیگری اجرا شود (مثلاً از منوی Start باز شده و روی پروفایل `default` است) ولی با **همان ایمیل اکانت هدف** وارد شده باشد (خوانده‌شده از کلید غیرمحرمانهٔ `agy.onboarding.lastLoginUsername` در `app_storage.json` همان دایرکتوری)، نشست زنده متعلق به همان اکانت است؛ سهمیه مستقیماً از همان `language_server` در حال اجرا خوانده می‌شود، نیازی به vault نیست و پس از موفقیت، نشست زنده در vault همان پروفایل ذخیره می‌شود. در حالت غیرفعال هم اگر اکانت هدف همان اکانت واردشده باشد، `language_server` موقت با اعتبارنامه‌های زنده (بدون swap) اجرا می‌شود.
-  - برای **اکانت غیرفعال**: موقتاً نشست آن اکانت از vault اعمال و یک `language_server` موقت و ایزوله اجرا می‌شود، سهمیه خوانده و سپس نشست فعال و پوشهٔ موقت پاک می‌شود (با همان ژورنال بازیابی QuotaSwap).
+- **روش جایگزین خودکار (بدون اسکن حافظه):** اگر `agy.exe` خطا بدهد (مثلاً `Eligibility check failed` / کشور پشتیبانی نمی‌شود)، برنامه یک `language_server.exe` موقت و ایزوله با توکن CSRF خودساخته (`Guid.NewGuid()`) اجرا می‌کند و سهمیه را از RPC لوکال `RetrieveUserQuotaSummary` می‌خواند:
+  - برای **اکانت فعال** (یا اجرای Antigravity با همان ایمیل تأییدشده توسط `agy.onboarding.lastLoginUsername` و بدون تداخل `quotaswap.marker`): `language_server` موقت با اعتبارنامه‌های زنده (بدون swap) اجرا می‌شود.
+  - برای **اکانت غیرفعال**: موقتاً نشست آن اکانت از vault اعمال، `language_server` موقت اجرا و سهمیه خوانده، و سپس نشست فعال بازیابی می‌شود (با ژورنال بازیابی QuotaSwap).
+  - در طول همگام‌سازی یک هشدار کهربایی نمایش داده می‌شود تا کاربر تا پایان کار با Antigravity تعامل نکند (چون `QuotaSwap` موقتاً از Windows Credential Manager مشترک استفاده می‌کند).
   - لیست مدل‌ها در این حالت از کش قبلی همان پروفایل حفظ می‌شود.
 
 <p align="center">
@@ -129,7 +129,11 @@
 ├── profiles.json                            # فهرست پروفایل‌ها، رنگ، زبان، تم و کش غیرحساس سهمیه
 ├── profiles.json.bak                        # آخرین نسخهٔ سالم برای بازیابی خودکار
 ├── switcher.agylock                         # قفل همزمانی cross-process
-├── switch.log                               # لاگ تشخیصی بدون هیچ دادهٔ حساس
+├── switch.log                               # لاگ تشخیصی بدون هیچ دادهٔ حساس (+ .old / .lock)
+├── switch.pending.dpapi                     # ژورنال بازیابی کرش موقت برای سوییچ
+├── quotaswap.pending.dpapi                  # ژورنال بازیابی کرش موقت برای QuotaSwap
+├── quotaswap.marker                         # نشانگر زمانی برای جلوگیری از آلودگی ایمیل پیش‌فرض
+├── templs.pids                              # فهرست PIDهای language_server موقت در حال اجرا
 └── profiles\
     ├── default\credentials.dpapi (+ .bak)   # نشست رمزگذاری‌شده با Windows DPAPI
     └── <profile-id>\                        # --user-data-dir مجزا + credentials.dpapi
@@ -167,7 +171,7 @@
 
 ## بیلد از سورس
 
-**پیش‌نیاز:** ویندوز ۱۰/۱۱ (کامپایلر داخلی `.NET Framework 4.0.30319 csc.exe` — بدون نیاز به Visual Studio یا Node.js). برای ساخت نصاب ویندوز، **Inno Setup 6** مورد نیاز است.
+**پیش‌نیاز:** ویندوز ۱۰/۱۱ (کامپایلر داخلی `.NET Framework 4.0.30319 csc.exe` — بدون نیاز به Visual Studio یا Node.js). برای ساخت نصاب ویندوز، **Inno Setup 6.3+** مورد نیاز است.
 
 ```powershell
 # کامپایل فایل اجرایی مستقل (تک‌فایلی)
@@ -176,8 +180,8 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 # اجرای تست‌های خودکار (بدون دست زدن به داده‌های واقعی کاربر)
 powershell -ExecutionPolicy Bypass -File tests/RunTests.ps1
 
-# تولید هم‌زمان فایل نصبی (Setup.exe)، پرتابل و SHA256SUMS.txt
-powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.16.2
+# تولید هم‌زمان فایل نصبی (Setup.exe)، پرتابل، SHA256SUMS.txt و امضای آفلاین SHA256SUMS.txt.sig
+powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.22.0 -Sign
 
 # (اختیاری) بازتولید آیکون اختصاصی assets/app.ico
 powershell -ExecutionPolicy Bypass -File scripts/generate-icon.ps1
@@ -192,7 +196,7 @@ powershell -ExecutionPolicy Bypass -File scripts/generate-icon.ps1
 - **اگر پوشهٔ نسخهٔ پرتابل `.exe` را جابه‌جا کردم چه کار کنم؟**
   یک بار `.exe` را از مسیر جدید اجرا کنید و از دکمهٔ **In Antigravity ✓** ← **Update Shortcut** مسیر جدید را ثبت کنید.
 - **چرا همگام‌سازی سهمیه به `agy.exe` نیاز دارد و روش جایگزین چیست؟**
-  مسیر اصلی، ابزار رسمی `agy.exe usage --json` و `agy.exe models` است. اگر `agy.exe` خطا بدهد (مثلاً خطای eligibility/کشور)، برنامه به‌صورت خودکار از RPC لوکال `language_server` (`RetrieveUserQuotaSummary`) که همان منبع نمایش سهمیه در خود Antigravity است استفاده می‌کند؛ اگر `language_server` در حال اجرا متعلق به همان پروفایل فعال باشد از همان پردازه، و در غیر این صورت از یک `language_server` موقت و ایزوله (برای اکانت فعال با اعتبارنامه‌های زنده، و برای اکانت‌های دیگر با نشست ذخیره‌شدهٔ همان اکانت از vault). هیچ توکنی لاگ، چاپ یا به‌صورت متن ساده ذخیره نمی‌شود.
+  مسیر اصلی، ابزار رسمی `agy.exe usage --json` و `agy.exe models` است. اگر `agy.exe` خطا بدهد (مثلاً خطای eligibility/کشور)، برنامه به‌صورت خودکار از یک `language_server.exe` موقت و ایزوله با توکن CSRF خودساخته (بدون اسکن حافظه) استفاده می‌کند و `RetrieveUserQuotaSummary` را روی loopback HTTP می‌خواند (با اعتبارنامه زنده وقتی مالکیت اکانت تأیید شود، یا با swap موقت vault برای اکانت غیرفعال). هیچ توکنی لاگ، چاپ یا به‌صورت متن ساده ذخیره نمی‌شود.
 
 ---
 

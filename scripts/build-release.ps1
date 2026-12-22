@@ -1,5 +1,6 @@
 param(
-    [string]$Version = ""
+    [string]$Version = "",
+    [switch]$Sign
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,6 +19,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 }
 
 Write-Host "=== 1. Building Antigravity Switcher v$Version ==="
+$global:LASTEXITCODE = 0
 & (Join-Path $PSScriptRoot 'build.ps1') -Version $Version
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 
@@ -27,7 +29,7 @@ New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
 $builtExe = Join-Path $root 'Antigravity Switcher.exe'
 $portableExe = Join-Path $releaseDir "Antigravity-Switcher-Portable-$Version.exe"
 Copy-Item -LiteralPath $builtExe -Destination $portableExe -Force
-Write-Host "Portable: $portableExe ($((Get-Item $portableExe).Length) bytes)"
+Write-Host "Portable: $portableExe ($((Get-Item -LiteralPath $portableExe).Length) bytes)"
 
 # Locate Inno Setup compiler
 $isccCandidates = @(
@@ -51,7 +53,7 @@ $setupExe = Join-Path $releaseDir "Antigravity-Switcher-Setup-$Version.exe"
 if (-not (Test-Path -LiteralPath $setupExe)) {
     throw "Expected installer not found: $setupExe"
 }
-Write-Host "Installer: $setupExe ($((Get-Item $setupExe).Length) bytes)"
+Write-Host "Installer: $setupExe ($((Get-Item -LiteralPath $setupExe).Length) bytes)"
 
 # SHA-256 checksums
 Write-Host "=== 3. Generating SHA256SUMS.txt ==="
@@ -71,5 +73,13 @@ if ($writtenLines.Count -ne $checksumLines.Count -or (($writtenLines -join "`n")
     throw "SHA256SUMS.txt verification failed after writing: content does not match computed hashes."
 }
 Get-Content -LiteralPath $sumsPath | ForEach-Object { Write-Host "  $_" }
+
+if ($Sign) {
+    Write-Host "=== 4. Signing SHA256SUMS.txt ==="
+    & (Join-Path $PSScriptRoot 'sign-release.ps1') -ChecksumsPath $sumsPath
+    if ($LASTEXITCODE -ne 0) { throw "Release signing failed." }
+} else {
+    Write-Host "NOTE: SHA256SUMS.txt is unsigned. Run scripts/sign-release.ps1 (or pass -Sign) before publishing a GitHub Release."
+}
 
 Write-Host "SUCCESS: Release artifacts ready in $releaseDir"

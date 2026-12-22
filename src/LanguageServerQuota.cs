@@ -31,29 +31,20 @@ namespace AntigravitySwitcher
         private const string UnifiedCredentialTarget = "gemini:antigravity-unified";
         private const string TempPidRegistryFileName = "templs.pids";
         private const string TempAppDataPrefix = "agy-quota-";
-        private const int MaxCandidateAttempts = 400;
-        private const int CandidateRetryBudgetMs = 15000;
-        private const int AfInet = 2;
-        private const int AfInet6 = 23;
-        private const int TcpTableOwnerPidListener = 3;
 
         private static readonly Regex PortLineRegex = new Regex(
             @"listening on random port at (\d+) for HTTP",
-            RegexOptions.Compiled | RegexOptions.CultureInvariant
+            RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase
         );
         private static readonly Regex UserDataDirRegex = new Regex(
-            @"--user-data-dir\s*=\s*(?:""([^""]+)""|(\S+))",
-            RegexOptions.Compiled | RegexOptions.CultureInvariant
+            @"(?:^|\s)--user-data-dir(?:\s*=\s*|\s+)(?:""([^""]+)""|(\S+))",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase
         );
         private static readonly Regex VersionRegex = new Regex(@"\d+(\.\d+)+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         private const int MaxRpcResponseBytes = 2 * 1024 * 1024;
 
-        private static readonly object ProcessEnvLock = new object();
         private static readonly object TempPidRegistryLock = new object();
-
-        [DllImport("iphlpapi.dll", SetLastError = true)]
-        private static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int pdwSize, bool bOrder, int ulAf, int tableClass, uint reserved);
 
         /// <summary>
         /// Entry point called by QuotaService after agy.exe failed.
@@ -90,12 +81,12 @@ namespace AntigravitySwitcher
         }
 
         // ------------------------------------------------------------------
-        // Active profile: running language_server
+        // Active Antigravity instance command-line probe
         // ------------------------------------------------------------------
 
         /// <summary>
         /// Caches the WMI/PowerShell query for Antigravity.exe command lines so one fallback attempt
-        /// (running-LS query + temporary LS) does not spawn PowerShell repeatedly. A null result
+        /// does not spawn PowerShell repeatedly. A null result
         /// means the query itself failed (unknown), not "no instance is running".
         /// </summary>
         private sealed class MainCommandLineProbe
@@ -132,9 +123,8 @@ namespace AntigravitySwitcher
         internal static bool CommandLineIsMainAntigravityInstance(string cmdLine)
         {
             if (string.IsNullOrWhiteSpace(cmdLine)) return false;
-            if (cmdLine.IndexOf("--type=", StringComparison.OrdinalIgnoreCase) >= 0) return false;
-            if (cmdLine.IndexOf("--import=", StringComparison.OrdinalIgnoreCase) >= 0) return false;
-            if (cmdLine.IndexOf("main.mjs", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (Regex.IsMatch(cmdLine, @"(?:^|\s)--type=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return false;
+            if (Regex.IsMatch(cmdLine, @"(?:^|\s)--import=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return false;
             return true;
         }
 
@@ -201,9 +191,25 @@ namespace AntigravitySwitcher
         /// </summary>
         internal static bool AllRunningInstancesSignedInAs(IEnumerable<string> cmdLines, string defaultDataDir, string targetEmail)
         {
+            return AllRunningInstancesSignedInAs(cmdLines, defaultDataDir, targetEmail, null);
+        }
+
+        internal static bool AllRunningInstancesSignedInAs(IEnumerable<string> cmdLines, string defaultDataDir, string targetEmail, ProfileStore store)
+        {
             if (cmdLines == null) return false;
             string want = (targetEmail ?? "").Trim();
             if (want.Length == 0) return false;
+
+            string normDefault = "";
+            if (!string.IsNullOrWhiteSpace(defaultDataDir))
+            {
+                try { normDefault = NormalizeDir(defaultDataDir); } catch { normDefault = ""; }
+            }
+            bool swapActive = QuotaService.IsQuotaSwapInProgress || (store != null && QuotaService.HasPendingJournal(store));
+            DateTime swapMarkerUtc = store != null
+                ? QuotaService.GetEffectiveQuotaSwapDefaultStorageWriteUtc(store)
+                : QuotaService.LastQuotaSwapDefaultStorageWriteUtc;
+
             int mainCount = 0;
             foreach (string cmd in cmdLines)
             {
@@ -211,28 +217,27 @@ namespace AntigravitySwitcher
                 mainCount++;
                 string dir = GetDataDirFromMainCommandLine(cmd, defaultDataDir);
                 if (string.IsNullOrEmpty(dir)) return false;
-                DateTime ignored;
-                string email = ProfileStore.ReadLastLoginUsernameFromDir(dir, out ignored);
+
+                bool isDefaultDir = false;
+                if (normDefault.Length > 0)
+                {
+                    try { isDefaultDir = string.Equals(NormalizeDir(dir), normDefault, StringComparison.OrdinalIgnoreCase); }
+                    catch { isDefaultDir = false; }
+                }
+
+                // Never trust default app_storage.json when a QuotaSwap is active, pending recovery,
+                // or matches the recorded QuotaSwap write timestamp (agy.exe writes there during swaps).
+                if (isDefaultDir && swapActive) return false;
+
+                DateTime writeUtc;
+                string email = ProfileStore.ReadLastLoginUsernameFromDir(dir, out writeUtc);
+                if (isDefaultDir && swapMarkerUtc != DateTime.MinValue && writeUtc != DateTime.MinValue && writeUtc == swapMarkerUtc)
+                    return false;
+
                 if (string.IsNullOrWhiteSpace(email)) return false;
                 if (!string.Equals(email.Trim(), want, StringComparison.OrdinalIgnoreCase)) return false;
             }
             return mainCount > 0;
-        }
-
-        /// <summary>
-        /// Returns the normalized data directory of the running Antigravity instance when it is
-        /// signed in with the target account's e-mail; otherwise null.
-        /// </summary>
-        internal static string FindRunningDataDirForAccount(IEnumerable<string> cmdLines, string defaultDataDir, string targetEmail)
-        {
-            if (!AllRunningInstancesSignedInAs(cmdLines, defaultDataDir, targetEmail)) return null;
-            foreach (string cmd in cmdLines)
-            {
-                if (!CommandLineIsMainAntigravityInstance(cmd)) continue;
-                string dir = GetDataDirFromMainCommandLine(cmd, defaultDataDir);
-                if (!string.IsNullOrEmpty(dir)) return dir;
-            }
-            return null;
         }
 
         private static string NormalizeDir(string dir)
@@ -242,210 +247,16 @@ namespace AntigravitySwitcher
 
         private static List<string> GetAntigravityMainCommandLines()
         {
-            // Only called while Antigravity is running (fallback path). A timeout here returns null
-            // ("could not verify"), which fails the fallback, so allow a little headroom for a cold
-            // PowerShell/WMI start on a busy machine.
+            // Only called while Antigravity is running (fallback path). Try Get-CimInstance first,
+            // falling back to Get-WmiObject on PowerShell 2.0 (Windows 7 / Server 2008 R2).
             return RunPowerShellLines(
-                "Get-CimInstance Win32_Process -Filter \"Name='Antigravity.exe'\" | ForEach-Object { $_.CommandLine }",
+                "if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) { " +
+                "Get-CimInstance Win32_Process -Filter \"Name='Antigravity.exe'\" | ForEach-Object { $_.CommandLine } " +
+                "} else { " +
+                "Get-WmiObject Win32_Process -Filter \"Name='Antigravity.exe'\" | ForEach-Object { $_.CommandLine } " +
+                "}",
                 10000
             );
-        }
-
-        internal static int[] GetListeningPortsForPid(int pid)
-        {
-            // Enumerate TCP listeners via iphlpapi (fast, no PowerShell spawn — Get-NetTCPConnection
-            // alone can take 5-10s and used to hit the 6s helper timeout under load).
-            var ports = new List<int>();
-            if (pid <= 0) return ports.ToArray();
-            try { CollectListeningPorts(pid, AfInet, 24, 8, 20, ports); } catch { }
-            try { CollectListeningPorts(pid, AfInet6, 56, 20, 52, ports); } catch { }
-            return ports.ToArray();
-        }
-
-        private static void CollectListeningPorts(int pid, int addressFamily, int rowSize, int portOffset, int pidOffset, List<int> ports)
-        {
-            int size = 0;
-            GetExtendedTcpTable(IntPtr.Zero, ref size, false, addressFamily, TcpTableOwnerPidListener, 0);
-            if (size <= 0) return;
-            for (int attempt = 0; attempt < 3; attempt++)
-            {
-                IntPtr buffer = Marshal.AllocHGlobal(size);
-                try
-                {
-                    uint result = GetExtendedTcpTable(buffer, ref size, false, addressFamily, TcpTableOwnerPidListener, 0);
-                    if (result == 122) continue; // ERROR_INSUFFICIENT_BUFFER: table grew, retry with new size
-                    if (result != 0) return;
-                    int count = Marshal.ReadInt32(buffer);
-                    IntPtr row = IntPtr.Add(buffer, 4);
-                    for (int i = 0; i < count; i++, row = IntPtr.Add(row, rowSize))
-                    {
-                        if (Marshal.ReadInt32(row, pidOffset) != pid) continue;
-                        int rawPort = Marshal.ReadInt32(row, portOffset);
-                        int port = ((rawPort & 0xFF) << 8) | ((rawPort >> 8) & 0xFF);
-                        if (port > 0 && port <= 65535 && !ports.Contains(port)) ports.Add(port);
-                    }
-                    return;
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(buffer);
-                }
-            }
-        }
-
-        private static int[] GetPortsFromLanguageServerLog(ProfileStore store, ProfileItem target)
-        {
-            try
-            {
-                string logPath = GetLanguageServerLogPath(store, target);
-                if (string.IsNullOrEmpty(logPath)) return new int[0];
-                return ReadPortsFromLanguageServerLogFile(logPath);
-            }
-            catch
-            {
-                return new int[0];
-            }
-        }
-
-        /// <summary>
-        /// Reads the last "listening on random port at N for HTTP" port from a language_server log.
-        /// The running language_server keeps its log open, so the file must be opened with
-        /// FileShare.ReadWrite (File.ReadAllText's FileShare.Read fails with a sharing violation).
-        /// </summary>
-        internal static int[] ReadPortsFromLanguageServerLogFile(string logPath)
-        {
-            try
-            {
-                if (string.IsNullOrEmpty(logPath) || !File.Exists(logPath)) return new int[0];
-                string text;
-                using (var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var reader = new StreamReader(fs, Encoding.UTF8))
-                {
-                    text = reader.ReadToEnd();
-                }
-                MatchCollection matches = PortLineRegex.Matches(text);
-                if (matches.Count == 0) return new int[0];
-                int port;
-                if (int.TryParse(matches[matches.Count - 1].Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out port) &&
-                    port > 0 && port <= 65535)
-                {
-                    return new int[] { port };
-                }
-            }
-            catch
-            {
-            }
-            return new int[0];
-        }
-
-        private static bool HasFreshLanguageServerLog(ProfileStore store, ProfileItem target)
-        {
-            try
-            {
-                string logPath = GetLanguageServerLogPath(store, target);
-                if (string.IsNullOrEmpty(logPath) || !File.Exists(logPath)) return false;
-                return (DateTime.UtcNow - File.GetLastWriteTimeUtc(logPath)).TotalMinutes <= 30;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private static string GetLanguageServerLogPath(ProfileStore store, ProfileItem target)
-        {
-            try
-            {
-                string dataDir = store.GetProfileDataDir(target);
-                if (string.IsNullOrWhiteSpace(dataDir)) return null;
-                return Path.Combine(Path.Combine(dataDir, "logs"), "language_server.log");
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        /// <summary>
-        /// Tries CSRF candidates against the given ports. The current language_server answers a wrong
-        /// token with HTTP 401 and a plain "unauthorized" body, so ANY 401/403 is treated as
-        /// "wrong token for this port" and the remaining candidates are tried on that port (bounded by
-        /// maxCandidates and deadlineMs). Exposed internally so tests can verify the retry behavior.
-        /// </summary>
-        internal static bool TryQueryPortsWithCandidates(
-            int[] ports,
-            List<string> candidates,
-            int maxCandidates,
-            int deadlineMs,
-            out QuotaSnapshot snap,
-            out int usedPort,
-            out string usedToken)
-        {
-            snap = null;
-            usedPort = 0;
-            usedToken = "";
-            if (ports == null || ports.Length == 0 || candidates == null || candidates.Count == 0) return false;
-            if (maxCandidates < 1) maxCandidates = 1;
-
-            // Phase 1: try the first candidate (most likely token) on every port.
-            var authFailPorts = new List<int>();
-            foreach (int p in ports)
-            {
-                string body;
-                int status = PostLanguageServerRpc(p, candidates[0], "{\"forceRefresh\":true}", 25000, out body);
-                if (status == 200)
-                {
-                    QuotaSnapshot parsed = ParseLanguageServerQuotaJson(body);
-                    if (parsed != null && parsed.Groups != null && parsed.Groups.Count > 0)
-                    {
-                        snap = parsed;
-                        usedPort = p;
-                        usedToken = candidates[0];
-                        return true;
-                    }
-                }
-                if (status == 401 || status == 403)
-                {
-                    if (!authFailPorts.Contains(p)) authFailPorts.Add(p);
-                }
-            }
-            if (authFailPorts.Count == 0) return false;
-
-            // Phase 2: brute-force the remaining candidates on the ports that answered 401/403,
-            // preferring the first such port (the profile's logged port is placed first by the caller).
-            DateTime deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(0, deadlineMs));
-            int limit = Math.Min(candidates.Count, maxCandidates);
-            foreach (int p in authFailPorts)
-            {
-                for (int i = 1; i < limit; i++)
-                {
-                    if (DateTime.UtcNow >= deadline) return false;
-                    string body;
-                    int status = PostLanguageServerRpc(p, candidates[i], "{\"forceRefresh\":true}", 25000, out body);
-                    if (status == -1) break; // port no longer accepting connections
-                    if (status != 200) continue;
-                    QuotaSnapshot parsed = ParseLanguageServerQuotaJson(body);
-                    if (parsed != null && parsed.Groups != null && parsed.Groups.Count > 0)
-                    {
-                        snap = parsed;
-                        usedPort = p;
-                        usedToken = candidates[i];
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
-        private static int[] OrderPortsWithFirst(int[] ports, int first)
-        {
-            var list = new List<int>();
-            if (first > 0 && Array.IndexOf(ports, first) >= 0) list.Add(first);
-            foreach (int p in ports)
-            {
-                if (!list.Contains(p)) list.Add(p);
-            }
-            return list.ToArray();
         }
 
         private static long GetProcessStartTicks(int pid)
@@ -537,17 +348,19 @@ namespace AntigravitySwitcher
                 //   account e-mail (then no credential swap is needed at all).
                 // - Otherwise the target's own saved vault has to be swapped in temporarily.
                 bool liveSessionIsTarget = false;
+                bool antigravityRunning = false;
                 string noSessionError = null;
                 string defaultDataDir = ProfileStore.GetDefaultAntigravityDataDir();
                 if (isActiveNow)
                 {
-                    RunningStatus runningNow = !string.IsNullOrEmpty(exe) ? ProcessGuard.CheckRunning(exe) : new RunningStatus();
-                    if (!runningNow.IsRunning)
+                    RunningStatus runningNow = !string.IsNullOrEmpty(exe) ? ProcessGuard.CheckRunning(exe) : null;
+                    if (runningNow != null && !runningNow.IsRunning)
                     {
                         liveSessionIsTarget = true;
                     }
                     else
                     {
+                        antigravityRunning = true;
                         List<string> cmdLines = probe.Get();
                         bool? runningUses = DoesRunningAntigravityUseProfile(store, latestTarget, cmdLines);
                         if (runningUses.HasValue && runningUses.Value)
@@ -556,7 +369,7 @@ namespace AntigravitySwitcher
                         }
                         else if (runningUses.HasValue && !runningUses.Value)
                         {
-                            if (AllRunningInstancesSignedInAs(cmdLines, defaultDataDir, latestTarget.AccountEmail))
+                            if (AllRunningInstancesSignedInAs(cmdLines, defaultDataDir, latestTarget.AccountEmail, store))
                             {
                                 liveSessionIsTarget = true;
                                 Program.LogStep("QuotaSync tempLS live same-account target=" + safeTargetId);
@@ -571,7 +384,7 @@ namespace AntigravitySwitcher
                         }
                         else
                         {
-                            if (AllRunningInstancesSignedInAs(cmdLines, defaultDataDir, latestTarget.AccountEmail))
+                            if (AllRunningInstancesSignedInAs(cmdLines, defaultDataDir, latestTarget.AccountEmail, store))
                             {
                                 liveSessionIsTarget = true;
                                 Program.LogStep("QuotaSync tempLS live same-account target=" + safeTargetId);
@@ -592,20 +405,20 @@ namespace AntigravitySwitcher
                         "این اکانت هنوز نشست ذخیره‌شده ندارد. ابتدا یک بار روی آن سوییچ و وارد شوید.",
                         "This account has no saved session yet. Switch to it and sign in once first."
                     );
-                    if (!string.IsNullOrWhiteSpace(latestTarget.AccountEmail))
+                    RunningStatus runningNow = !string.IsNullOrEmpty(exe) ? ProcessGuard.CheckRunning(exe) : null;
+                    antigravityRunning = runningNow == null || runningNow.IsRunning;
+                    if (!string.IsNullOrWhiteSpace(latestTarget.AccountEmail) &&
+                        runningNow != null && runningNow.IsRunning &&
+                        AllRunningInstancesSignedInAs(probe.Get(), defaultDataDir, latestTarget.AccountEmail, store))
                     {
-                        RunningStatus runningNow = !string.IsNullOrEmpty(exe) ? ProcessGuard.CheckRunning(exe) : new RunningStatus();
-                        if (runningNow.IsRunning && AllRunningInstancesSignedInAs(probe.Get(), defaultDataDir, latestTarget.AccountEmail))
-                        {
-                            liveSessionIsTarget = true;
-                            Program.LogStep("QuotaSync tempLS live same-account target=" + safeTargetId);
-                        }
+                        liveSessionIsTarget = true;
+                        Program.LogStep("QuotaSync tempLS live same-account target=" + safeTargetId);
                     }
                 }
 
                 if (liveSessionIsTarget)
                 {
-                    return RunTempLanguageServerWithLiveCredentials(safeTargetId, targetVaultDir, lsExe, lsVersion, out errorMessage);
+                    return RunTempLanguageServerWithLiveCredentials(safeTargetId, targetVaultDir, lsExe, lsVersion, true, out errorMessage);
                 }
 
                 if (!hasVault)
@@ -614,25 +427,31 @@ namespace AntigravitySwitcher
                     return null;
                 }
 
+                // Pre-check that the inactive vault has a unified credential BEFORE triggering a live swap
+                bool precheckRecovered;
+                List<CredentialEntry> precheckEntries = CredentialVault.LoadVault(targetVaultDir, out precheckRecovered);
+                bool precheckHasUnified = HasUnifiedCredential(precheckEntries);
+                CredentialVault.ClearEntriesInMemory(precheckEntries);
+                if (precheckRecovered) Program.LogStep("QuotaSync tempLS vault recovered from backup target=" + safeTargetId);
+                if (!precheckHasUnified)
+                {
+                    errorMessage = I18n.T(
+                        "نشست ذخیره‌شدهٔ این اکانت اعتبارنامهٔ یکپارچه (unified) ندارد؛ برای روش جایگزین یک بار به آن سوییچ و وارد شوید.",
+                        "This account's saved session has no unified credential; switch to it and sign in once to use the fallback method."
+                    );
+                    return null;
+                }
+
                 string vaultDir = targetVaultDir;
+                bool safeToSaveSwappedVault = !antigravityRunning;
                 QuotaService.QuotaFetchFunc fetch = delegate(out string fetchErr)
                 {
                     fetchErr = null;
-                    List<CredentialEntry> liveNow = CredentialVault.ReadLiveCredentials();
-                    bool hasUnified = HasUnifiedCredential(liveNow);
-                    CredentialVault.ClearEntriesInMemory(liveNow);
-                    if (!hasUnified)
-                    {
-                        fetchErr = I18n.T(
-                            "نشست ذخیره‌شدهٔ این اکانت اعتبارنامهٔ یکپارچه (unified) ندارد؛ برای روش جایگزین یک بار به آن سوییچ و وارد شوید.",
-                            "This account's saved session has no unified credential; switch to it and sign in once to use the fallback method."
-                        );
-                        return null;
-                    }
-
                     Program.LogStep("QuotaSync methodB tempLS START target=" + safeTargetId);
                     QuotaSnapshot snap = RunTempLanguageServerQuota(lsExe, lsVersion, out fetchErr);
-                    if (snap != null)
+                    // Only save refreshed live creds back into an inactive profile's vault when
+                    // Antigravity is confirmed closed, preventing cross-account vault contamination.
+                    if (snap != null && safeToSaveSwappedVault)
                     {
                         TrySaveRefreshedLiveVault(vaultDir);
                     }
@@ -660,7 +479,7 @@ namespace AntigravitySwitcher
             }
         }
 
-        private static QuotaSnapshot RunTempLanguageServerWithLiveCredentials(string safeTargetId, string vaultDir, string lsExe, string lsVersion, out string errorMessage)
+        private static QuotaSnapshot RunTempLanguageServerWithLiveCredentials(string safeTargetId, string vaultDir, string lsExe, string lsVersion, bool saveRefreshedVault, out string errorMessage)
         {
             errorMessage = null;
             List<CredentialEntry> liveNow = CredentialVault.ReadLiveCredentials();
@@ -678,25 +497,32 @@ namespace AntigravitySwitcher
             Program.LogStep("QuotaSync methodB tempLS(live) START target=" + safeTargetId);
             QuotaSnapshot snap = RunTempLanguageServerQuota(lsExe, lsVersion, out errorMessage);
             if (snap == null) return null;
-            TrySaveRefreshedLiveVault(vaultDir);
+            if (saveRefreshedVault)
+            {
+                TrySaveRefreshedLiveVault(vaultDir);
+            }
             Program.LogStep("QuotaSync methodB tempLS(live) OK target=" + safeTargetId);
             return snap;
         }
 
         private static void TrySaveRefreshedLiveVault(string vaultDir)
         {
+            List<CredentialEntry> refreshed = null;
             try
             {
-                List<CredentialEntry> refreshed = CredentialVault.ReadLiveCredentials();
-                if (refreshed != null && refreshed.Count > 0)
+                refreshed = CredentialVault.ReadLiveCredentials();
+                if (refreshed != null && refreshed.Count > 0 && HasUnifiedCredential(refreshed))
                 {
                     CredentialVault.SaveVaultAtomic(vaultDir, refreshed);
                 }
-                CredentialVault.ClearEntriesInMemory(refreshed);
             }
             catch (Exception ex)
             {
                 Program.LogStep("QuotaSync tempLS vault refresh save failed: " + ex.GetType().Name);
+            }
+            finally
+            {
+                CredentialVault.ClearEntriesInMemory(refreshed);
             }
         }
 
@@ -732,6 +558,12 @@ namespace AntigravitySwitcher
             }
             if (includeRunningProcess)
             {
+                string expectedInstallDir = "";
+                if (!string.IsNullOrWhiteSpace(antigravityExe))
+                {
+                    try { expectedInstallDir = Path.GetDirectoryName(Path.GetFullPath(antigravityExe)) ?? ""; }
+                    catch { expectedInstallDir = ""; }
+                }
                 try
                 {
                     Process[] procs = Process.GetProcessesByName("language_server");
@@ -739,9 +571,15 @@ namespace AntigravitySwitcher
                     {
                         try
                         {
-                            if (p.MainModule != null && !string.IsNullOrEmpty(p.MainModule.FileName))
+                            string modPath = (p.MainModule != null) ? p.MainModule.FileName : "";
+                            if (!string.IsNullOrEmpty(modPath))
                             {
-                                candidates.Add(p.MainModule.FileName);
+                                bool trusted = (!string.IsNullOrEmpty(expectedInstallDir) && ProcessGuard.IsInsideDirectory(modPath, expectedInstallDir))
+                                    || modPath.IndexOf("\\antigravity\\resources\\", StringComparison.OrdinalIgnoreCase) >= 0;
+                                if (trusted)
+                                {
+                                    candidates.Add(modPath);
+                                }
                             }
                         }
                         catch
@@ -804,12 +642,29 @@ namespace AntigravitySwitcher
 
         private static QuotaSnapshot RunTempLanguageServerQuota(string lsExe, string lsVersion, out string errorMessage)
         {
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return RunTempLanguageServerQuota(
+                lsExe,
+                lsVersion,
+                ProfileStore.GetDefaultRootDir(),
+                Path.Combine(userProfile, ".gemini"),
+                25000,
+                out errorMessage
+            );
+        }
+
+        internal static QuotaSnapshot RunTempLanguageServerQuota(
+            string lsExe,
+            string lsVersion,
+            string registryRoot,
+            string geminiRoot,
+            int readyTimeoutMs,
+            out string errorMessage)
+        {
             errorMessage = null;
             string csrf = Guid.NewGuid().ToString();
             string appDataName = TempAppDataPrefix + Guid.NewGuid().ToString("N").Substring(0, 10);
-            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string appDataDir = Path.Combine(Path.Combine(userProfile, ".gemini"), appDataName);
-            string registryRoot = ProfileStore.GetDefaultRootDir();
+            string appDataDir = Path.Combine(geminiRoot, appDataName);
             int tempPid = 0;
             long tempStartTicks = 0;
 
@@ -821,56 +676,45 @@ namespace AntigravitySwitcher
                           " --api_server_url https://generativelanguage.googleapis.com" +
                           " --cloud_code_endpoint https://daily-cloudcode-pa.googleapis.com";
 
-            Process proc = null;
+            NativeProcess.SpawnedProcess proc = null;
             int port = 0;
             var portFound = new ManualResetEventSlim(false);
             var sync = new object();
+            Thread outReader = null;
+            Thread errReader = null;
 
             try
             {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = lsExe,
-                    Arguments = args,
-                    WorkingDirectory = Path.GetDirectoryName(lsExe),
-                    UseShellExecute = false,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                };
-                proc = new Process { StartInfo = psi };
-                proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
-                {
-                    if (e == null || e.Data == null) return;
-                    HandleLanguageServerLine(e.Data, sync, ref port, portFound);
-                };
-                proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
-                {
-                    if (e == null || e.Data == null) return;
-                    HandleLanguageServerLine(e.Data, sync, ref port, portFound);
-                };
+                var envOverrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                envOverrides["ANTIGRAVITY_SERVER_CSRF_TOKEN"] = csrf;
+                envOverrides["AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP"] = "1";
 
-                if (!StartProcessWithQuotaEnv(proc, csrf))
-                {
-                    errorMessage = I18n.T("اجرای پردازهٔ موقت language_server ممکن نشد.", "Could not start the temporary language_server process.");
-                    return null;
-                }
-                tempPid = proc.Id;
+                proc = NativeProcess.StartRedirectedWithCleanEnv(lsExe, args, Path.GetDirectoryName(lsExe), envOverrides);
+                tempPid = proc.Pid;
                 tempStartTicks = GetProcessStartTicks(tempPid);
-                RegisterTempPid(registryRoot, tempPid, tempStartTicks);
-                try { proc.StandardInput.Close(); } catch { }
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
+                if (tempStartTicks > 0)
+                {
+                    RegisterTempPid(registryRoot, tempPid, tempStartTicks);
+                }
 
-                DateTime deadline = DateTime.UtcNow.AddSeconds(25);
-                while (DateTime.UtcNow < deadline)
+                Stream outStream = proc.StandardOutput;
+                Stream errStream = proc.StandardError;
+                outReader = new Thread(delegate() { ReadLinesForPort(outStream, sync, ref port, portFound); });
+                errReader = new Thread(delegate() { ReadLinesForPort(errStream, sync, ref port, portFound); });
+                outReader.IsBackground = true;
+                errReader.IsBackground = true;
+                outReader.Start();
+                errReader.Start();
+
+                Stopwatch sw = Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < readyTimeoutMs)
                 {
                     if (portFound.Wait(100)) break;
                     if (proc.HasExited) break;
                 }
-                if (port <= 0)
+                int readyPort;
+                lock (sync) { readyPort = port; }
+                if (readyPort <= 0)
                 {
                     if (proc.HasExited)
                     {
@@ -890,7 +734,7 @@ namespace AntigravitySwitcher
                 }
 
                 string body;
-                int status = PostLanguageServerRpc(port, csrf, "{\"forceRefresh\":true}", 25000, out body);
+                int status = PostLanguageServerRpc(readyPort, csrf, "{\"forceRefresh\":true}", 25000, out body);
                 if (status != 200)
                 {
                     errorMessage = I18n.T(
@@ -927,7 +771,7 @@ namespace AntigravitySwitcher
                             proc.Kill();
                             if (!proc.WaitForExit(5000))
                             {
-                                try { proc.Kill(); } catch { }
+                                proc.Kill();
                                 proc.WaitForExit(2000);
                             }
                         }
@@ -939,7 +783,10 @@ namespace AntigravitySwitcher
                     }
                     try { proc.Dispose(); } catch { }
                 }
-                if (tempPid > 0)
+                if (outReader != null) { try { outReader.Join(500); } catch { } }
+                if (errReader != null) { try { errReader.Join(500); } catch { } }
+                try { portFound.Dispose(); } catch { }
+                if (exited && tempPid > 0 && tempStartTicks > 0)
                 {
                     UnregisterTempPid(registryRoot, tempPid);
                 }
@@ -947,45 +794,26 @@ namespace AntigravitySwitcher
                 {
                     Program.LogStep("QuotaSync tempLS did not exit cleanly pid=" + tempPid.ToString(CultureInfo.InvariantCulture));
                 }
-                CleanupTempDir(appDataDir);
+                if (exited) CleanupTempDir(appDataDir);
             }
         }
 
-        /// <summary>
-        /// Starts proc after adding the quota CSRF environment variables. ProcessStartInfo.EnvironmentVariables
-        /// is a case-insensitive StringDictionary built from the current environment and throws
-        /// "Item has already been added" when the parent has case-duplicate variables (e.g. HTTPS_PROXY and
-        /// https_proxy, common with proxy tools / Git Bash). Duplicates are removed temporarily and restored
-        /// right after the child process has been created.
-        /// </summary>
-        private static bool StartProcessWithQuotaEnv(Process proc, string csrf)
+        private static void ReadLinesForPort(Stream stream, object sync, ref int port, ManualResetEventSlim portFound)
         {
-            lock (ProcessEnvLock)
+            if (stream == null) return;
+            try
             {
-                var removed = new List<KeyValuePair<string, string>>();
-                try
+                using (var reader = new StreamReader(stream, Encoding.UTF8, false, 4096))
                 {
-                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
                     {
-                        string key = entry.Key as string;
-                        if (string.IsNullOrEmpty(key)) continue;
-                        if (seen.Add(key)) continue;
-                        string val = entry.Value == null ? "" : Convert.ToString(entry.Value, CultureInfo.InvariantCulture);
-                        removed.Add(new KeyValuePair<string, string>(key, val));
-                        try { Environment.SetEnvironmentVariable(key, null); } catch { }
-                    }
-                    proc.StartInfo.EnvironmentVariables["ANTIGRAVITY_SERVER_CSRF_TOKEN"] = csrf;
-                    proc.StartInfo.EnvironmentVariables["AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP"] = "1";
-                    return proc.Start();
-                }
-                finally
-                {
-                    for (int i = removed.Count - 1; i >= 0; i--)
-                    {
-                        try { Environment.SetEnvironmentVariable(removed[i].Key, removed[i].Value); } catch { }
+                        HandleLanguageServerLine(line, sync, ref port, portFound);
                     }
                 }
+            }
+            catch
+            {
             }
         }
 
@@ -1034,11 +862,11 @@ namespace AntigravitySwitcher
             return Path.Combine(rootDir, TempPidRegistryFileName);
         }
 
-        private static void WithTempPidRegistryLock(string rootDir, Action action)
+        private static bool WithTempPidRegistryLock(string rootDir, Action action)
         {
             string fullPath;
-            try { fullPath = Path.GetFullPath(rootDir).ToLowerInvariant(); }
-            catch { fullPath = (rootDir ?? "").ToLowerInvariant(); }
+            try { fullPath = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToLowerInvariant(); }
+            catch { fullPath = (rootDir ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToLowerInvariant(); }
             string mutexName = @"Local\AntigravitySwitcher.TempPid." + ComputeShortSha256Hex(fullPath);
 
             lock (TempPidRegistryLock)
@@ -1056,7 +884,13 @@ namespace AntigravitySwitcher
                     {
                         acquired = true;
                     }
-                    if (acquired) action();
+                    if (!acquired)
+                    {
+                        Program.LogStep("TempPidRegistry mutex timeout");
+                        return false;
+                    }
+                    action();
+                    return true;
                 }
                 finally
                 {
@@ -1074,7 +908,7 @@ namespace AntigravitySwitcher
 
         internal static void RegisterTempPid(string rootDir, int pid, long startTicks)
         {
-            if (string.IsNullOrWhiteSpace(rootDir) || pid <= 0) return;
+            if (string.IsNullOrWhiteSpace(rootDir) || pid <= 0 || startTicks <= 0) return;
             try
             {
                 WithTempPidRegistryLock(rootDir, delegate
@@ -1085,24 +919,20 @@ namespace AntigravitySwitcher
                     var lines = new List<string>();
                     if (File.Exists(path))
                     {
-                        try
+                        // Do NOT overwrite existing entries if reading failed transiently
+                        foreach (string raw in File.ReadAllLines(path, Encoding.UTF8))
                         {
-                            foreach (string raw in File.ReadAllLines(path, Encoding.UTF8))
-                            {
-                                string trimmed = raw.Trim();
-                                if (trimmed.Length > 0) lines.Add(trimmed);
-                            }
-                        }
-                        catch
-                        {
+                            string trimmed = raw.Trim();
+                            if (trimmed.Length > 0) lines.Add(trimmed);
                         }
                     }
                     if (!lines.Contains(line)) lines.Add(line);
                     WriteLinesAtomic(path, lines);
                 });
             }
-            catch
+            catch (Exception ex)
             {
+                Program.LogStep("RegisterTempPid failed: " + ex.GetType().Name);
             }
         }
 
@@ -1223,7 +1053,7 @@ namespace AntigravitySwitcher
                 {
                     try
                     {
-                        if (Directory.GetLastWriteTimeUtc(sub) < cutoffUtc)
+                        if (Directory.GetLastWriteTimeUtc(sub) < cutoffUtc && !ProfileStore.ContainsReparsePoint(sub))
                         {
                             Directory.Delete(sub, true);
                             removed++;
@@ -1247,6 +1077,12 @@ namespace AntigravitySwitcher
         internal static int PostLanguageServerRpc(int port, string csrfToken, string jsonBody, int timeoutMs, out string responseBody)
         {
             responseBody = "";
+            if (port < 1 || port > 65535)
+            {
+                responseBody = "Invalid port.";
+                return -1;
+            }
+            Stopwatch deadline = Stopwatch.StartNew();
             try
             {
                 var request = (HttpWebRequest)WebRequest.Create(
@@ -1255,6 +1091,7 @@ namespace AntigravitySwitcher
                 request.Method = "POST";
                 request.ContentType = "application/json";
                 request.Accept = "application/json";
+                request.AllowAutoRedirect = false;
                 request.Timeout = timeoutMs;
                 request.ReadWriteTimeout = timeoutMs;
                 request.KeepAlive = false;
@@ -1272,29 +1109,33 @@ namespace AntigravitySwitcher
                 using (Stream respStream = resp.GetResponseStream())
                 {
                     bool truncated;
-                    responseBody = ReadStreamCappedUtf8(respStream, MaxRpcResponseBytes, out truncated);
+                    responseBody = ReadStreamCappedUtf8(respStream, MaxRpcResponseBytes, out truncated, deadline, timeoutMs);
                     return truncated ? -1 : (int)resp.StatusCode;
                 }
             }
             catch (WebException wex)
             {
-                var httpResp = wex.Response as HttpWebResponse;
-                if (httpResp != null)
+                if (wex.Response != null)
                 {
-                    try
+                    using (WebResponse rawResp = wex.Response)
                     {
-                        using (Stream respStream = httpResp.GetResponseStream())
+                        var httpResp = rawResp as HttpWebResponse;
+                        if (httpResp != null)
                         {
-                            bool truncated;
-                            responseBody = ReadStreamCappedUtf8(respStream, MaxRpcResponseBytes, out truncated);
+                            try
+                            {
+                                using (Stream respStream = httpResp.GetResponseStream())
+                                {
+                                    bool truncated;
+                                    responseBody = ReadStreamCappedUtf8(respStream, MaxRpcResponseBytes, out truncated, deadline, timeoutMs);
+                                }
+                            }
+                            catch
+                            {
+                            }
+                            return (int)httpResp.StatusCode;
                         }
                     }
-                    catch
-                    {
-                    }
-                    int code = (int)httpResp.StatusCode;
-                    try { httpResp.Close(); } catch { }
-                    return code;
                 }
                 responseBody = wex.Message ?? "";
                 return -1;
@@ -1322,15 +1163,27 @@ namespace AntigravitySwitcher
 
         internal static string ReadStreamCappedUtf8(Stream stream, int maxBytes, out bool truncated)
         {
+            return ReadStreamCappedUtf8(stream, maxBytes, out truncated, null, 0);
+        }
+
+        private static string ReadStreamCappedUtf8(Stream stream, int maxBytes, out bool truncated, Stopwatch deadline, int timeoutMs)
+        {
             truncated = false;
-            if (stream == null) return "";
+            if (stream == null || maxBytes <= 0) return "";
             using (var ms = new MemoryStream())
             {
                 byte[] buffer = new byte[8192];
-                int total = 0;
+                long total = 0;
+                long limit = maxBytes;
                 while (true)
                 {
-                    int toRead = Math.Min(buffer.Length, (maxBytes + 1) - total);
+                    if (deadline != null && timeoutMs > 0 && deadline.ElapsedMilliseconds > timeoutMs)
+                    {
+                        truncated = true;
+                        break;
+                    }
+                    long remainingPlusOne = (limit - total) + 1;
+                    int toRead = (int)Math.Min(buffer.Length, remainingPlusOne);
                     if (toRead <= 0)
                     {
                         truncated = true;
@@ -1338,7 +1191,7 @@ namespace AntigravitySwitcher
                     }
                     int read = stream.Read(buffer, 0, toRead);
                     if (read <= 0) break;
-                    int keep = Math.Min(read, maxBytes - total);
+                    int keep = (int)Math.Min(read, limit - total);
                     if (keep > 0)
                     {
                         ms.Write(buffer, 0, keep);
@@ -1350,7 +1203,24 @@ namespace AntigravitySwitcher
                         break;
                     }
                 }
-                return Encoding.UTF8.GetString(ms.ToArray());
+                byte[] raw = ms.GetBuffer();
+                int len = (int)ms.Length;
+                if (truncated && len > 0)
+                {
+                    // Avoid splitting a multi-byte UTF-8 sequence at the cap boundary
+                    int trim = len;
+                    while (trim > 0 && (raw[trim - 1] & 0xC0) == 0x80) trim--;
+                    if (trim > 0 && (raw[trim - 1] & 0x80) != 0 && (len - trim) < 4)
+                    {
+                        int seqLen = 1;
+                        byte lead = raw[trim - 1];
+                        if ((lead & 0xE0) == 0xC0) seqLen = 2;
+                        else if ((lead & 0xF0) == 0xE0) seqLen = 3;
+                        else if ((lead & 0xF8) == 0xF0) seqLen = 4;
+                        if ((len - (trim - 1)) < seqLen) len = trim - 1;
+                    }
+                }
+                return Encoding.UTF8.GetString(raw, 0, len);
             }
         }
 
@@ -1415,95 +1285,6 @@ namespace AntigravitySwitcher
         }
 
         // ------------------------------------------------------------------
-        // Process memory scan for the per-launch CSRF token (UUID v4)
-        // ------------------------------------------------------------------
-
-        internal static List<string> ExtractUuidV4Candidates(byte[] buffer)
-        {
-            if (buffer == null) return new List<string>();
-            return ExtractUuidV4Candidates(buffer, buffer.Length);
-        }
-
-        private static List<string> ExtractUuidV4Candidates(byte[] buffer, int length)
-        {
-            var list = new List<string>();
-            if (buffer == null || length < 36) return list;
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            ScanUuidV4Candidates(buffer, length, seen, null, list);
-            return list;
-        }
-
-        /// <summary>
-        /// Test seam: returns UUID v4 candidates ordered with UUIDs that appear near a "csrf"
-        /// string first (the real token is referenced by CSRF-related code), then the rest.
-        /// </summary>
-        internal static List<string> ExtractUuidV4CandidatesPrioritized(byte[] buffer)
-        {
-            var result = new List<string>();
-            if (buffer == null || buffer.Length < 36) return result;
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var priority = new List<string>();
-            var normal = new List<string>();
-            ScanUuidV4Candidates(buffer, buffer.Length, seen, priority, normal);
-            result.AddRange(priority);
-            result.AddRange(normal);
-            return result;
-        }
-
-        private static void ScanUuidV4Candidates(byte[] buffer, int length, HashSet<string> seen, List<string> priority, List<string> normal)
-        {
-            if (buffer == null || length < 36) return;
-            var sb = new StringBuilder(36);
-            int limit = length - 36;
-            for (int i = 0; i <= limit; i++)
-            {
-                if (!IsUuidV4At(buffer, i)) continue;
-                sb.Length = 0;
-                for (int j = 0; j < 36; j++) sb.Append((char)buffer[i + j]);
-                string u = sb.ToString().ToLowerInvariant();
-                if (seen != null && !seen.Add(u)) continue;
-                if (priority != null && ContainsCsrfNear(buffer, length, i)) priority.Add(u);
-                else normal.Add(u);
-            }
-        }
-
-        private static bool ContainsCsrfNear(byte[] data, int length, int uuidStart)
-        {
-            int from = Math.Max(0, uuidStart - 256);
-            int to = Math.Min(length - 4, uuidStart + 36 + 256);
-            for (int i = from; i <= to; i++)
-            {
-                if ((data[i] == 'c' || data[i] == 'C') &&
-                    (data[i + 1] == 's' || data[i + 1] == 'S') &&
-                    (data[i + 2] == 'r' || data[i + 2] == 'R') &&
-                    (data[i + 3] == 'f' || data[i + 3] == 'F'))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static bool IsUuidV4At(byte[] b, int i)
-        {
-            if (b[i + 8] != '-' || b[i + 13] != '-' || b[i + 18] != '-' || b[i + 23] != '-') return false;
-            if (b[i + 14] != '4') return false;
-            byte variant = b[i + 19];
-            if (!(variant == '8' || variant == '9' || variant == 'a' || variant == 'b' || variant == 'A' || variant == 'B')) return false;
-            for (int j = 0; j < 36; j++)
-            {
-                if (j == 8 || j == 13 || j == 18 || j == 23) continue;
-                if (!IsHexByte(b[i + j])) return false;
-            }
-            return true;
-        }
-
-        private static bool IsHexByte(byte c)
-        {
-            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-        }
-
-        // ------------------------------------------------------------------
         // PowerShell helper
         // ------------------------------------------------------------------
 
@@ -1511,38 +1292,31 @@ namespace AntigravitySwitcher
         {
             try
             {
-                string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(command));
-                var psi = new ProcessStartInfo
+                string utf8Cmd = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " + command;
+                string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(utf8Cmd));
+                string psExe = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+                string stdout;
+                string stderr;
+                int exit = NativeProcess.RunBoundedProcess(
+                    File.Exists(psExe) ? psExe : "powershell.exe",
+                    "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " + encoded,
+                    timeoutMs,
+                    1024 * 1024,
+                    out stdout,
+                    out stderr
+                );
+                if (exit != 0)
                 {
-                    FileName = "powershell.exe",
-                    Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " + encoded,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                };
-                using (var proc = Process.Start(psi))
-                {
-                    if (proc == null) return null;
-                    var outTask = proc.StandardOutput.ReadToEndAsync();
-                    var errTask = proc.StandardError.ReadToEndAsync();
-                    if (!proc.WaitForExit(timeoutMs))
-                    {
-                        try { proc.Kill(); } catch { }
-                        return null;
-                    }
-                    if (!outTask.Wait(1500)) return null;
-                    try { errTask.Wait(500); } catch { }
-                    string text = outTask.Result ?? "";
-                    var list = new List<string>();
-                    foreach (string raw in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        string line = raw.Trim();
-                        if (line.Length > 0) list.Add(line);
-                    }
-                    return list;
+                    return null;
                 }
+                string text = stdout ?? "";
+                var list = new List<string>();
+                foreach (string raw in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string line = raw.Trim();
+                    if (line.Length > 0) list.Add(line);
+                }
+                return list;
             }
             catch
             {
@@ -1577,7 +1351,10 @@ namespace AntigravitySwitcher
             if (dict == null || !dict.ContainsKey(key) || dict[key] == null) return fallback;
             double v;
             if (double.TryParse(Convert.ToString(dict[key], CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out v))
+            {
+                if (double.IsNaN(v) || double.IsInfinity(v)) return fallback;
                 return v;
+            }
             return fallback;
         }
     }

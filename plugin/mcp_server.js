@@ -4,12 +4,48 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
-const readline = require('readline');
 
 const APP_URI = 'ui://account-switcher/launcher.html';
-const SERVER_INFO = { name: 'account-switcher', version: '1.21.1' };
+const SERVER_INFO = { name: 'account-switcher', version: '1.22.0' };
 const PROTOCOL_VERSION = '2025-03-26';
 const MAX_LOG_BYTES = 256 * 1024;
+const MAX_STDIN_LINE_BYTES = 1024 * 1024;
+const MAX_CHILD_OUTPUT_BYTES = 64 * 1024;
+let syncAllInFlight = null;
+
+function getSystemExe(subPath, fallbackName) {
+  const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const full = path.join(sysRoot, 'System32', subPath);
+  return fs.existsSync(full) ? full : fallbackName;
+}
+
+function stripBom(s) {
+  return (typeof s === 'string' && s.charCodeAt(0) === 0xFEFF) ? s.slice(1) : s;
+}
+
+function quoteWin32Arg(arg) {
+  const s = String(arg);
+  if (s.length > 0 && !/[\s"\t\n\r]/.test(s)) return s;
+  let out = '"';
+  let bs = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\') {
+      bs++;
+    } else if (ch === '"') {
+      out += '\\'.repeat(bs * 2 + 1) + '"';
+      bs = 0;
+    } else {
+      if (bs > 0) {
+        out += '\\'.repeat(bs);
+        bs = 0;
+      }
+      out += ch;
+    }
+  }
+  if (bs > 0) out += '\\'.repeat(bs * 2);
+  return out + '"';
+}
 
 function readLauncherConfig() {
   const cfgPath = path.join(__dirname, 'launcher-config.json');
@@ -22,16 +58,25 @@ function readLauncherConfig() {
 
 function getSwitcherExe() {
   const cfg = readLauncherConfig();
+  const raw = cfg.switcherExePath;
   if (
-    cfg.switcherExePath &&
-    typeof cfg.switcherExePath === 'string' &&
-    path.isAbsolute(cfg.switcherExePath) &&
-    path.basename(cfg.switcherExePath).toLowerCase() === 'antigravity switcher.exe' &&
-    fs.existsSync(cfg.switcherExePath)
+    !raw ||
+    typeof raw !== 'string' ||
+    !path.isAbsolute(raw) ||
+    raw.startsWith('\\\\') ||
+    path.basename(raw).toLowerCase() !== 'antigravity switcher.exe'
   ) {
-    return cfg.switcherExePath;
+    return '';
   }
-  return '';
+  try {
+    const st = fs.lstatSync(raw);
+    if (!st.isFile() || st.isSymbolicLink()) return '';
+    const real = fs.realpathSync(raw);
+    if (path.basename(real).toLowerCase() !== 'antigravity switcher.exe') return '';
+    return real;
+  } catch {
+    return '';
+  }
 }
 
 function isValidProfileId(id) {
@@ -74,20 +119,21 @@ function readAccountsSummary() {
   const exe = getSwitcherExe();
   const base = {
     switcherAvailable: Boolean(exe),
-    switcherExePath: exe,
     activeProfileId: '',
     language: 'en',
     themeMode: 'dark',
+    privacyMode: false,
     accounts: [],
   };
   if (!fs.existsSync(p)) return base;
 
   try {
-    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const raw = JSON.parse(stripBom(fs.readFileSync(p, 'utf8')));
     base.activeProfileId = raw.ActiveProfileId || '';
     base.language = raw.Language === 'fa' ? 'fa' : 'en';
     base.themeMode = raw.ThemeMode || 'dark';
     const privacyMode = Boolean(raw.PrivacyMode);
+    base.privacyMode = privacyMode;
     const profiles = Array.isArray(raw.Profiles) ? raw.Profiles : [];
 
     // Return ONLY non-secret display fields & quota summary
@@ -110,10 +156,10 @@ function readAccountsSummary() {
         for (const g of q.Groups) {
           if (!g || !Array.isArray(g.Buckets)) continue;
           for (const b of g.Buckets) {
-            if (!b || typeof b.RemainingFraction !== 'number' || b.RemainingFraction < 0) continue;
+            if (!b || typeof b.RemainingFraction !== 'number' || !Number.isFinite(b.RemainingFraction) || b.RemainingFraction < 0) continue;
             const pct = Math.round(Math.max(0, Math.min(1, b.RemainingFraction)) * 100);
-            if (String(b.Window).toLowerCase() === 'weekly') weeklyPct = pct;
-            if (String(b.Window).toLowerCase() === '5h') fiveHourPct = pct;
+            if (weeklyPct === null && String(b.Window || '').toLowerCase() === 'weekly') weeklyPct = pct;
+            if (fiveHourPct === null && String(b.Window || '').toLowerCase() === '5h') fiveHourPct = pct;
           }
         }
         modelCount = getDistinctBaseModelCount(q.AvailableModels);
@@ -130,7 +176,7 @@ function readAccountsSummary() {
       };
     });
   } catch {
-    // Keep safe defaults
+    base.readError = true;
   }
 
   return base;
@@ -218,31 +264,40 @@ function spawnOutsideJob(args) {
     return Promise.reject(new Error('Antigravity Switcher.exe path is not configured. Re-add the shortcut from the desktop app.'));
   }
   const cwd = path.dirname(exe);
-  const quotedArgs = args.map((a) => `"${String(a).replace(/"/g, '')}"`).join(' ');
-  const cmdLine = `"${exe}"${quotedArgs ? ' ' + quotedArgs : ''}`;
+  const quotedArgs = args.map((a) => quoteWin32Arg(a)).join(' ');
+  const cmdLine = `${quoteWin32Arg(exe)}${quotedArgs ? ' ' + quotedArgs : ''}`;
 
-  // Primary: launch via WMI Win32_Process.Create using -EncodedCommand (zero quote-escaping issues)
+  // Primary: launch via WMI Win32_Process.Create passing paths in env vars (zero quote-escaping or curly-quote injection!)
   // so the process runs completely OUTSIDE Antigravity/language_server's Windows Job Object.
   if (process.platform === 'win32') {
     return new Promise((resolve, reject) => {
-      const psEsc = (s) => String(s).replace(/'/g, "''");
-      const psScript = `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${psEsc(cmdLine)}'; CurrentDirectory = '${psEsc(cwd)}' }; if ($r.ReturnValue -ne 0) { exit $r.ReturnValue }`;
+      const psScript = "$ErrorActionPreference = 'Stop'; try { $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $env:AGY_CMD; CurrentDirectory = $env:AGY_CWD }; if ($null -eq $r -or $r.ReturnValue -ne 0) { exit 1 } exit 0 } catch { exit 1 }";
       const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+      const psExe = getSystemExe(path.join('WindowsPowerShell', 'v1.0', 'powershell.exe'), 'powershell.exe');
       logSwitchEvent(`spawnOutsideJob START args=[${args.join(',')}]`);
 
-      const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+      const ps = spawn(psExe, ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
         stdio: 'ignore',
         windowsHide: true,
+        env: Object.assign({}, process.env, { AGY_CMD: cmdLine, AGY_CWD: cwd }),
       });
       let fellBack = false;
+      let timer = null;
       const fallback = (reason) => {
         if (fellBack) return;
         fellBack = true;
+        if (timer) clearTimeout(timer);
         logSwitchEvent(`WMI fallback (${reason})`);
         spawnDetachedChecked(exe, args, cwd, reason).then(resolve, reject);
       };
+      timer = setTimeout(() => {
+        try { ps.kill(); } catch {}
+        fallback('timeout');
+      }, 10000);
       ps.once('error', (err) => fallback(String(err && err.message || err)));
       ps.once('exit', (code) => {
+        if (fellBack) return;
+        if (timer) clearTimeout(timer);
         if (code === 0) {
           logSwitchEvent(`WMI OK args=[${args.join(',')}]`);
           resolve();
@@ -257,7 +312,8 @@ function spawnOutsideJob(args) {
 }
 
 function runSyncAll() {
-  return new Promise((resolve) => {
+  if (syncAllInFlight) return syncAllInFlight;
+  const p = new Promise((resolve) => {
     const exe = getSwitcherExe();
     if (!exe) {
       resolve({ ok: false, error: 'Antigravity Switcher.exe not found' });
@@ -268,20 +324,36 @@ function runSyncAll() {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    let stdoutBuf = '';
+    let stdoutLineCarry = '';
+    const skipDetails = [];
     let stderrBuf = '';
-    const appendCapped = (cur, chunk) => {
-      const next = cur + chunk.toString('utf8');
-      return next.length > 8192 ? next.slice(next.length - 8192) : next;
+    const handleStdoutChunk = (chunk) => {
+      stdoutLineCarry += chunk.toString('utf8');
+      const parts = stdoutLineCarry.split(/\r?\n/);
+      stdoutLineCarry = parts.pop() || '';
+      if (stdoutLineCarry.length > 4096) stdoutLineCarry = stdoutLineCarry.slice(0, 4096);
+      for (const raw of parts) {
+        const l = raw.trim();
+        if ((l.startsWith('SKIP\t') || l.startsWith('ERROR')) && skipDetails.length < 32) {
+          skipDetails.push(l.replace(/^SKIP\t([^\t]+)\t?/, '$1: ').replace(/^ERROR:?\s*/, '').slice(0, 240));
+        }
+      }
     };
-    if (child.stdout) child.stdout.on('data', (d) => { stdoutBuf = appendCapped(stdoutBuf, d); });
-    if (child.stderr) child.stderr.on('data', (d) => { stderrBuf = appendCapped(stderrBuf, d); });
+    if (child.stdout) child.stdout.on('data', handleStdoutChunk);
+    if (child.stderr) {
+      child.stderr.on('data', (d) => {
+        if (stderrBuf.length < MAX_CHILD_OUTPUT_BYTES) {
+          stderrBuf += d.toString('utf8').slice(0, MAX_CHILD_OUTPUT_BYTES - stderrBuf.length);
+        }
+      });
+    }
 
     let settled = false;
     const finish = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      syncAllInFlight = null;
       resolve(result);
     };
 
@@ -289,23 +361,28 @@ function runSyncAll() {
     const timeoutMs = Math.max(90000, Math.min(600000, accountCount * 80000 + 30000));
 
     const timer = setTimeout(() => {
+      const doneTimeout = () => finish({
+        ok: false,
+        error: 'Sync timed out. Any interrupted swap will recover automatically on the next run.',
+        summary: readAccountsSummary(),
+      });
       try {
         if (process.platform === 'win32' && child.pid) {
-          const tk = spawn('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
-          tk.on('error', () => {});
-        } else {
-          child.kill();
+          const tkExe = getSystemExe('taskkill.exe', 'taskkill.exe');
+          const tk = spawn(tkExe, ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true });
+          const tkTimer = setTimeout(() => { try { tk.kill(); } catch {} doneTimeout(); }, 4000);
+          tk.once('error', () => { clearTimeout(tkTimer); doneTimeout(); });
+          tk.once('exit', () => { clearTimeout(tkTimer); doneTimeout(); });
+          return;
         }
+        child.kill();
       } catch {}
-      finish({ ok: false, error: 'Sync timed out. Any interrupted swap will recover automatically on the next run.', summary: readAccountsSummary() });
+      doneTimeout();
     }, timeoutMs);
 
     child.on('close', (code) => {
+      if (stdoutLineCarry.trim()) handleStdoutChunk('\n');
       const summary = readAccountsSummary();
-      const lines = (stdoutBuf || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      const skipDetails = lines
-        .filter((l) => l.startsWith('SKIP\t') || l.startsWith('ERROR'))
-        .map((l) => l.replace(/^SKIP\t([^\t]+)\t?/, '$1: ').replace(/^ERROR:?\s*/, ''));
       if (code === 0) {
         finish({ ok: true, warning: skipDetails.join(' | '), summary });
       } else {
@@ -318,6 +395,8 @@ function runSyncAll() {
       finish({ ok: false, error: String(err && err.message || err), summary: readAccountsSummary() });
     });
   });
+  syncAllInFlight = p;
+  return p;
 }
 
 function delay(ms) {
@@ -351,8 +430,8 @@ function runSetLanguageCli(exe, lang) {
     });
     let out = '';
     let errBuf = '';
-    if (child.stdout) child.stdout.on('data', (d) => { out += d.toString('utf8'); });
-    if (child.stderr) child.stderr.on('data', (d) => { errBuf += d.toString('utf8'); });
+    if (child.stdout) child.stdout.on('data', (d) => { if (out.length < MAX_CHILD_OUTPUT_BYTES) out += d.toString('utf8').slice(0, MAX_CHILD_OUTPUT_BYTES - out.length); });
+    if (child.stderr) child.stderr.on('data', (d) => { if (errBuf.length < MAX_CHILD_OUTPUT_BYTES) errBuf += d.toString('utf8').slice(0, MAX_CHILD_OUTPUT_BYTES - errBuf.length); });
     let settled = false;
     const finish = (res) => {
       if (settled) return;
@@ -377,7 +456,10 @@ function runSetLanguageCli(exe, lang) {
 }
 
 async function updateLanguageSetting(lang) {
-  const normalized = String(lang || '').toLowerCase() === 'fa' ? 'fa' : 'en';
+  if (typeof lang !== 'string' || (lang.toLowerCase() !== 'fa' && lang.toLowerCase() !== 'en')) {
+    return { ok: false, error: 'Language must be "fa" or "en".', summary: readAccountsSummary() };
+  }
+  const normalized = lang.toLowerCase();
   const exe = getSwitcherExe();
   if (exe) {
     const cliRes = await runSetLanguageCli(exe, normalized);
@@ -394,6 +476,7 @@ async function updateLanguageSetting(lang) {
   }
   const lockPath = path.join(path.dirname(p), 'switcher.agylock');
   const backupPath = p + '.bak';
+  const bakTmp = `${backupPath}.${process.pid}.${Date.now()}.tmp`;
   const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
   try {
     const lockFreeBeforeRead = await waitForSwitcherLockIfPresent(lockPath, 5000);
@@ -405,7 +488,7 @@ async function updateLanguageSetting(lang) {
       };
     }
 
-    const originalText = fs.readFileSync(p, 'utf8');
+    const originalText = stripBom(fs.readFileSync(p, 'utf8'));
     const raw = JSON.parse(originalText);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new Error('Invalid profiles.json structure.');
@@ -418,8 +501,13 @@ async function updateLanguageSetting(lang) {
       throw new Error('Another switch or sync operation is currently in progress. Please try again shortly.');
     }
 
-    // Keep profiles.json.bak synchronized with the validated previous snapshot
-    try { fs.writeFileSync(backupPath, originalText, 'utf8'); } catch {}
+    // Keep profiles.json.bak updated atomically
+    try {
+      fs.writeFileSync(bakTmp, originalText, 'utf8');
+      fs.renameSync(bakTmp, backupPath);
+    } catch {
+      try { if (fs.existsSync(bakTmp)) fs.unlinkSync(bakTmp); } catch {}
+    }
 
     let lastErr = null;
     for (let attempt = 1; attempt <= 6; attempt++) {
@@ -447,10 +535,11 @@ function buildLauncherHtml() {
 <html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Account Switcher</title>
 <style>
-  :root {
+  :root, :root[data-theme="dark"] {
     --bg: var(--color-background-primary, #0b0f19);
     --card: var(--color-background-secondary, #141b2b);
     --border: var(--color-border-primary, #27334a);
@@ -459,6 +548,16 @@ function buildLauncherHtml() {
     --blue: #2563eb;
     --green: #047857;
     --green-soft: #10b981;
+  }
+  :root[data-theme="light"] {
+    --bg: #f1f5f9;
+    --card: #ffffff;
+    --border: #cbd5e1;
+    --text: #0f172a;
+    --muted: #475569;
+    --blue: #2563eb;
+    --green: #047857;
+    --green-soft: #059669;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -493,6 +592,7 @@ function buildLauncherHtml() {
   button.lang { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; }
   button.lang svg { width: 16px; height: 11px; border-radius: 2px; display: block; border: 1px solid rgba(255,255,255,0.22); }
   button:disabled { opacity: 0.55; cursor: default; }
+  button:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
   .list { display: flex; flex-direction: column; gap: 8px; }
   .card {
     background: var(--card);
@@ -533,9 +633,9 @@ function buildLauncherHtml() {
   <div class="top">
     <div class="title">Account Switcher</div>
     <div class="actions">
-      <button id="btnLang" class="lang" title="Toggle Language / تغییر زبان"></button>
-      <button id="btnSync">↻ Sync All</button>
-      <button id="btnDesktop" class="desktop">Desktop App</button>
+      <button type="button" id="btnLang" class="lang" title="Toggle Language / تغییر زبان">EN</button>
+      <button type="button" id="btnSync">↻ Sync All</button>
+      <button type="button" id="btnDesktop" class="desktop">Desktop App</button>
     </div>
   </div>
   <div id="list" class="list"></div>
@@ -544,11 +644,19 @@ function buildLauncherHtml() {
   let rpcId = 1;
   const pending = new Map();
   let lang = 'en';
+  let statusClearTimer = null;
 
-  function sendRpc(method, params) {
+  function sendRpc(method, params, timeoutMs) {
     const id = rpcId++;
+    const ms = timeoutMs || (method === 'tools/call' && params && params.name === 'app_sync_all' ? 620000 : 20000);
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (pending.has(id)) {
+          pending.delete(id);
+          reject(new Error('Request timed out.'));
+        }
+      }, ms);
+      pending.set(id, { resolve, reject, timer });
       window.parent.postMessage({ jsonrpc: '2.0', id, method, params: params || {} }, '*');
     });
   }
@@ -558,11 +666,13 @@ function buildLauncherHtml() {
   }
 
   window.addEventListener('message', (ev) => {
+    if (ev.source !== window.parent) return;
     const msg = ev.data;
     if (!msg || msg.jsonrpc !== '2.0') return;
     if (msg.id && pending.has(msg.id)) {
       const p = pending.get(msg.id);
       pending.delete(msg.id);
+      clearTimeout(p.timer);
       if (msg.error) p.reject(msg.error);
       else p.resolve(msg.result);
       return;
@@ -575,20 +685,58 @@ function buildLauncherHtml() {
     }
   });
 
-  const FLAG_IR = '<svg viewBox="0 0 18 12"><rect width="18" height="4" fill="#239f40"/><rect y="4" width="18" height="4" fill="#ffffff"/><rect y="8" width="18" height="4" fill="#da0000"/><circle cx="9" cy="6" r="1.4" fill="#da0000"/></svg>';
-  const FLAG_GB = '<svg viewBox="0 0 18 12"><rect width="18" height="12" fill="#012169"/><path d="M0 0l18 12M18 0L0 12" stroke="#fff" stroke-width="2.4"/><path d="M0 0l18 12M18 0L0 12" stroke="#c8102e" stroke-width="1.2"/><path d="M9 0v12M0 6h18" stroke="#fff" stroke-width="3.6"/><path d="M9 0v12M0 6h18" stroke="#c8102e" stroke-width="2"/></svg>';
+  function makeFlagSvg(kind) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 18 12');
+    svg.setAttribute('aria-hidden', 'true');
+    const add = (tag, attrs) => {
+      const el = document.createElementNS(ns, tag);
+      for (const k of Object.keys(attrs)) el.setAttribute(k, attrs[k]);
+      svg.appendChild(el);
+    };
+    if (kind === 'fa') {
+      add('rect', { width: '18', height: '4', fill: '#239f40' });
+      add('rect', { y: '4', width: '18', height: '4', fill: '#ffffff' });
+      add('rect', { y: '8', width: '18', height: '4', fill: '#da0000' });
+      add('circle', { cx: '9', cy: '6', r: '1.4', fill: '#da0000' });
+    } else {
+      add('rect', { width: '18', height: '12', fill: '#012169' });
+      add('path', { d: 'M0 0l18 12M18 0L0 12', stroke: '#fff', 'stroke-width': '2.4' });
+      add('path', { d: 'M0 0l18 12M18 0L0 12', stroke: '#c8102e', 'stroke-width': '1.2' });
+      add('path', { d: 'M9 0v12M0 6h18', stroke: '#fff', 'stroke-width': '3.6' });
+      add('path', { d: 'M9 0v12M0 6h18', stroke: '#c8102e', 'stroke-width': '2' });
+    }
+    return svg;
+  }
 
   function render(data) {
     if (!data) return;
     lang = data.language === 'fa' ? 'fa' : 'en';
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'en' ? 'ltr' : 'rtl';
-    document.getElementById('btnLang').innerHTML = (lang === 'en' ? FLAG_GB + '<span>EN</span>' : FLAG_IR + '<span>فارسی</span>');
+    const langBtn = document.getElementById('btnLang');
+    langBtn.replaceChildren(makeFlagSvg(lang));
+    const langSpan = document.createElement('span');
+    langSpan.textContent = lang === 'en' ? 'EN' : 'فارسی';
+    langBtn.appendChild(langSpan);
     document.getElementById('btnDesktop').textContent = lang === 'en' ? 'Desktop App' : 'اپ دسکتاپ';
     document.getElementById('btnSync').textContent = lang === 'en' ? '↻ Sync All' : '↻ همگام‌سازی';
 
     const list = document.getElementById('list');
-    list.innerHTML = '';
+    list.replaceChildren();
+    if (data.readError) {
+      const errCard = document.createElement('div');
+      errCard.className = 'card';
+      errCard.style.justifyContent = 'center';
+      errCard.style.color = '#f59e0b';
+      errCard.style.fontSize = '12px';
+      errCard.textContent = lang === 'en'
+        ? 'Could not read profiles.json. Open Desktop App to inspect.'
+        : 'فایل profiles.json قابل خواندن نبود. برنامهٔ دسکتاپ را باز کنید.';
+      list.appendChild(errCard);
+      return;
+    }
     const accounts = Array.isArray(data.accounts) ? data.accounts : [];
     if (!accounts.length) {
       const empty = document.createElement('div');
@@ -631,15 +779,24 @@ function buildLauncherHtml() {
         card.appendChild(badge);
       } else {
         const btn = document.createElement('button');
+        btn.type = 'button';
         btn.className = 'primary';
         btn.textContent = lang === 'en' ? 'Switch' : 'سوییچ';
         btn.onclick = async () => {
+          btn.disabled = true;
           setStatus(lang === 'en' ? 'Opening switch confirmation...' : 'در حال بازکردن پنجرهٔ تأیید سوییچ...');
           try {
-            await callTool('app_switch_account', { id: acc.id });
-            setStatus(lang === 'en' ? 'Switch confirmation opened — confirm in the popup window.' : 'پنجرهٔ تأیید سوییچ باز شد — در پنجرهٔ بازشده تأیید کنید.');
+            const res = await callTool('app_switch_account', { id: acc.id });
+            const msgText = (res && res.content && res.content[0] && res.content[0].text) ? res.content[0].text : '';
+            if (res && res.isError) {
+              setStatus(msgText || (lang === 'en' ? 'Switch failed.' : 'سوییچ ناموفق بود.'));
+            } else {
+              setStatus(lang === 'en' ? 'Switch confirmation opened — confirm in the popup window.' : 'پنجرهٔ تأیید سوییچ باز شد — در پنجرهٔ بازشده تأیید کنید.');
+            }
           } catch (e) {
             setStatus(String(e && e.message || e));
+          } finally {
+            btn.disabled = false;
           }
         };
         card.appendChild(btn);
@@ -648,37 +805,71 @@ function buildLauncherHtml() {
     }
   }
 
-  function setStatus(t) { document.getElementById('status').textContent = t; }
+  function setStatus(t, autoClearMs) {
+    if (statusClearTimer) { clearTimeout(statusClearTimer); statusClearTimer = null; }
+    document.getElementById('status').textContent = t;
+    if (autoClearMs && autoClearMs > 0) {
+      statusClearTimer = setTimeout(() => {
+        statusClearTimer = null;
+        document.getElementById('status').textContent = '';
+      }, autoClearMs);
+    }
+  }
 
   document.getElementById('btnLang').onclick = async () => {
+    const b = document.getElementById('btnLang');
+    b.disabled = true;
     const next = lang === 'en' ? 'fa' : 'en';
     try {
       const res = await callTool('app_set_language', { language: next });
       if (res && res.structuredContent) render(res.structuredContent);
+      if (res && res.isError) {
+        const msgText = (res.content && res.content[0] && res.content[0].text) ? res.content[0].text : '';
+        setStatus(msgText || (lang === 'en' ? 'Failed to change language.' : 'تغییر زبان ناموفق بود.'));
+      }
     } catch (e) {
       setStatus(String(e && e.message || e));
+    } finally {
+      b.disabled = false;
     }
   };
 
   document.getElementById('btnDesktop').onclick = async () => {
+    const b = document.getElementById('btnDesktop');
+    b.disabled = true;
     setStatus(lang === 'en' ? 'Opening desktop app...' : 'در حال بازکردن برنامهٔ دسکتاپ...');
-    try { await callTool('app_open_desktop', {}); setTimeout(() => setStatus(''), 1800); }
-    catch (e) { setStatus(String(e && e.message || e)); }
+    try {
+      const res = await callTool('app_open_desktop', {});
+      const msgText = (res && res.content && res.content[0] && res.content[0].text) ? res.content[0].text : '';
+      if (res && res.isError) {
+        setStatus(msgText || (lang === 'en' ? 'Failed to open desktop app.' : 'بازکردن برنامهٔ دسکتاپ ناموفق بود.'));
+      } else {
+        setStatus(lang === 'en' ? 'Opened.' : 'باز شد.', 1800);
+      }
+    } catch (e) {
+      setStatus(String(e && e.message || e));
+    } finally {
+      b.disabled = false;
+    }
   };
 
   document.getElementById('btnSync').onclick = async () => {
     const b = document.getElementById('btnSync');
     b.disabled = true;
-    setStatus(lang === 'en' ? 'Syncing all accounts...' : 'در حال همگام‌سازی همهٔ اکانت‌ها...');
+    setStatus(lang === 'en'
+      ? '⚠ Syncing quota… Please do not interact with Antigravity until finished.'
+      : '⚠ در حال همگام‌سازی سهمیه… لطفاً تا پایان کار با Antigravity کار نکنید.');
     try {
       const res = await callTool('app_sync_all', {});
       if (res && res.structuredContent) render(res.structuredContent);
       const msgText = (res && res.content && res.content[0] && res.content[0].text) ? res.content[0].text : '';
       if (res && res.isError) {
         setStatus(msgText || (lang === 'en' ? 'Sync failed.' : 'همگام‌سازی ناموفق بود.'));
+      } else if (msgText && msgText.indexOf('Skipped:') >= 0) {
+        const skipPart = msgText.slice(msgText.indexOf('Skipped:'));
+        setStatus(skipPart);
       } else {
-        setStatus(lang === 'en' ? 'Updated.' : 'به‌روزرسانی شد.');
-        setTimeout(() => setStatus(''), 2000);
+        setStatus(lang === 'en' ? 'Updated.' : 'به‌روزرسانی شد.', 2000);
       }
     } catch (e) {
       setStatus(String(e && e.message || e));
@@ -696,7 +887,12 @@ function buildLauncherHtml() {
       });
       window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }, '*');
       const res = await callTool('app_list_accounts', {});
-      if (res && res.structuredContent) render(res.structuredContent);
+      if (res && res.isError) {
+        const msgText = (res.content && res.content[0] && res.content[0].text) ? res.content[0].text : '';
+        setStatus(msgText || 'Failed to load accounts.');
+      } else if (res && res.structuredContent) {
+        render(res.structuredContent);
+      }
     } catch (e) {
       setStatus(String(e && e.message || e));
     }
@@ -737,7 +933,7 @@ const TOOLS = [
   {
     name: 'switch_account',
     title: 'Switch Antigravity Account',
-    description: 'Trigger Antigravity Switcher.exe --switch <id> detached so the standalone desktop app handles confirmation, closing, DPAPI swap, and relaunch.',
+    description: 'Trigger Antigravity Switcher.exe --switch <id> --from-plugin detached so the standalone desktop app handles confirmation, closing, DPAPI swap, and relaunch.',
     inputSchema: {
       type: 'object',
       properties: { id: { type: 'string', description: 'Profile id to switch to' } },
@@ -790,15 +986,23 @@ function formatTextSummary(summary) {
     const q = [];
     if (a.fiveHourPct !== null) q.push('5h ' + a.fiveHourPct + '%');
     if (a.weeklyPct !== null) q.push('Weekly ' + a.weeklyPct + '%');
-    return `${a.isActive ? '*' : ' '} ${a.id} (${a.displayName})${q.length ? ' — ' + q.join(', ') : ''}`;
+    return `${a.isActive ? '*' : ' '} ${summary.privacyMode ? '' : a.id + ' '} (${a.displayName})${q.length ? ' — ' + q.join(', ') : ''}`.replace(/\s{2,}/g, ' ');
   }).join('\n');
 }
 
 function send(obj) {
-  process.stdout.write(JSON.stringify(obj) + '\n');
+  try { process.stdout.write(JSON.stringify(obj) + '\n'); } catch {}
 }
 
+process.stdout.on('error', (err) => {
+  if (err && err.code === 'EPIPE') process.exit(0);
+});
+
 async function handleRequest(req) {
+  if (!req || typeof req !== 'object' || Array.isArray(req)) {
+    send({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+    return;
+  }
   const { id, method, params } = req;
   if (id === undefined || id === null) return; // Notification
 
@@ -869,7 +1073,12 @@ async function handleRequest(req) {
 
     if (method === 'tools/call') {
       const name = params && params.name;
-      const args = (params && params.arguments) || {};
+      const rawArgs = params && params.arguments;
+      if (rawArgs !== undefined && (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs))) {
+        send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: arguments must be an object' } });
+        return;
+      }
+      const args = rawArgs || {};
 
       if (name === 'open_account_switcher' || name === 'list_accounts' || name === 'app_list_accounts') {
         const summary = readAccountsSummary();
@@ -897,7 +1106,10 @@ async function handleRequest(req) {
       }
 
       if (name === 'switch_account' || name === 'app_switch_account') {
-        const targetId = String(args.id || '').trim();
+        if (typeof args.id !== 'string') {
+          throw new Error('Invalid profile id.');
+        }
+        const targetId = args.id.trim();
         if (!isValidProfileId(targetId)) {
           throw new Error('Invalid profile id.');
         }
@@ -944,7 +1156,7 @@ async function handleRequest(req) {
         return;
       }
 
-      send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Unknown tool: ' + name } });
+      send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown tool: ' + name } });
       return;
     }
 
@@ -961,15 +1173,40 @@ async function handleRequest(req) {
   }
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  let msg;
-  try {
-    msg = JSON.parse(trimmed);
-  } catch {
-    return;
+let stdinCarry = Buffer.alloc(0);
+let stdinOverflow = false;
+process.stdin.on('data', (chunk) => {
+  stdinCarry = Buffer.concat([stdinCarry, chunk]);
+  let nl;
+  while ((nl = stdinCarry.indexOf(0x0A)) >= 0) {
+    const lineBuf = stdinCarry.subarray(0, nl);
+    stdinCarry = stdinCarry.subarray(nl + 1);
+    if (stdinOverflow) {
+      stdinOverflow = false;
+      send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: line too large' } });
+      continue;
+    }
+    const trimmed = lineBuf.toString('utf8').trim();
+    if (!trimmed) continue;
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+      continue;
+    }
+    handleRequest(msg).catch((err) => {
+      try {
+        if (msg && msg.id !== undefined && msg.id !== null) {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: String(err && err.message || err) } });
+        }
+      } catch {}
+    });
   }
-  handleRequest(msg);
+  if (stdinCarry.length > MAX_STDIN_LINE_BYTES) {
+    stdinCarry = Buffer.alloc(0);
+    stdinOverflow = true;
+  }
 });
+process.stdin.on('end', () => process.exit(0));
+process.stdin.on('close', () => process.exit(0));

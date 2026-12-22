@@ -15,8 +15,13 @@ namespace AntigravitySwitcherTests
         private static int _passed = 0;
         private static int _failed = 0;
 
-        private static int Main()
+        private static int Main(string[] args)
         {
+            if (args != null && args.Length > 0 && args[0] == "--standalone")
+            {
+                return RunStubLanguageServer(args);
+            }
+
             string tempRoot = Path.Combine(Path.GetTempPath(), "AgySwitcherTest_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempRoot);
             Program.LogDirectoryOverride = tempRoot;
@@ -57,20 +62,21 @@ namespace AntigravitySwitcherTests
                 Run("QuotaService.SwapRestoreFailureKeepsJournal", delegate { TestQuotaSwapRestoreFailureKeepsJournal(tempRoot); });
                 Run("QuotaService.RecoveryPersistsDefaultMarker", delegate { TestRecoveryPersistsMarker(tempRoot); });
                 Run("LanguageServerQuota.ParseQuotaJson", TestLanguageServerQuotaJsonParse);
-                Run("LanguageServerQuota.UuidV4Scan", TestLanguageServerQuotaUuidScan);
                 Run("LanguageServerQuota.ExeDiscovery", delegate { TestLanguageServerExeDiscovery(tempRoot); });
-                Run("LanguageServerQuota.CsrfRetryOnUnauthorized", TestLanguageServerCsrfRetryOnUnauthorized);
-                Run("LanguageServerQuota.PrioritizedUuidScan", TestLanguageServerPrioritizedUuidScan);
                 Run("LanguageServerQuota.MainInstanceAndProfileMatch", delegate { TestLanguageServerProfileMatch(tempRoot); });
                 Run("LanguageServerQuota.TempPidRegistryAndCleanup", delegate { TestLanguageServerTempPidRegistry(tempRoot); });
-                Run("LanguageServerQuota.PortEnumerationAndLockedLog", delegate { TestLanguageServerPortEnumerationAndLockedLog(tempRoot); });
                 Run("LanguageServerQuota.SameAccountProfileMismatch", delegate { TestLanguageServerSameAccountMatch(tempRoot); });
                 Run("LanguageServerQuota.CappedReadAndConcurrentPidRegistry", delegate { TestLanguageServerCappedReadAndConcurrentPidRegistry(tempRoot); });
+                Run("LanguageServerQuota.RunTempLanguageServerQuota", delegate { TestRunTempLanguageServerQuota(tempRoot); });
+                Run("NativeProcess.CleanEnvBlockDedup", TestNativeProcessEnvBlock);
+                Run("QuotaService.NonFiniteAndNullSafety", TestQuotaNonFiniteAndNullSafety);
+                Run("ProfileStore.ReservedIdsAndReadOnly", delegate { TestProfileStoreHardening(tempRoot); });
                 Run("QuotaService.PreserveAvailableModels", delegate { TestPreserveAvailableModels(tempRoot); });
                 Run("ProfileStore.MutateConfigLockedAndEmailSync", delegate { TestMutateConfigLocked(tempRoot); });
                 Run("Program.MergeQuotaMissingProfile", delegate { TestMergeQuotaMissingProfile(tempRoot); });
                 Run("UpdateChecker.CompareParseAndTrust", TestUpdateChecker);
                 Run("UpdateChecker.Sha256HostAndScript", delegate { TestUpdateInstallerHelpers(tempRoot); });
+                Run("UpdateChecker.ReleaseSignatureVerification", TestReleaseSignatureVerification);
                 Run("SwitcherConfig.AutoCheckUpdatesBackCompat", delegate { TestAutoCheckUpdatesBackCompat(tempRoot); });
 
                 Run("I18n.NormalizeAndLabels", TestI18n);
@@ -879,10 +885,13 @@ namespace AntigravitySwitcherTests
 
         private static void TestUpdateInstallerHelpers(string root)
         {
-            Assert(UpdateChecker.IsTrustedDownloadHost(new Uri("https://github.com/a/b")), "github.com HTTPS allowed");
+            Assert(UpdateChecker.IsTrustedDownloadHost(new Uri("https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/download/v1.0.0/file.exe")), "Own repo github.com HTTPS allowed");
+            Assert(!UpdateChecker.IsTrustedDownloadHost(new Uri("https://github.com/other/repo/file.exe")), "Other repo on github.com must be rejected");
+            Assert(!UpdateChecker.IsTrustedDownloadHost(new Uri("https://github.com/RahmanTabeshan/Antigravity-Switcher/%2e%2e/other/repo")), "Encoded traversal must be rejected");
             Assert(UpdateChecker.IsTrustedDownloadHost(new Uri("https://objects.githubusercontent.com/x")), "objects.githubusercontent.com allowed");
             Assert(UpdateChecker.IsTrustedDownloadHost(new Uri("https://release-assets.githubusercontent.com/x")), "release-assets.githubusercontent.com allowed");
-            Assert(!UpdateChecker.IsTrustedDownloadHost(new Uri("http://github.com/a/b")), "HTTP must be rejected");
+            Assert(!UpdateChecker.IsTrustedDownloadHost(new Uri("https://raw.githubusercontent.com/x")), "raw.githubusercontent.com must be rejected");
+            Assert(!UpdateChecker.IsTrustedDownloadHost(new Uri("http://github.com/RahmanTabeshan/Antigravity-Switcher/x")), "HTTP must be rejected");
             Assert(!UpdateChecker.IsTrustedDownloadHost(new Uri("https://evilgithubusercontent.com/x")), "Suffix spoof must be rejected");
             Assert(!UpdateChecker.IsTrustedDownloadHost(new Uri("https://github.com.evil.com/x")), "Host spoof must be rejected");
 
@@ -898,6 +907,16 @@ namespace AntigravitySwitcherTests
             Assert(sums.Count == 2, "Expected 2 valid checksum entries, got " + sums.Count);
             AssertEqual(expected, sums["Antigravity-Switcher-Setup-1.19.0.exe"], "Parsed Setup hash mismatch");
             AssertEqual(expected, sums["Portable.exe"], "Parsed Portable hash with * mismatch");
+            var conflictSums = UpdateChecker.ParseSha256Sums(expected + "  Setup.exe\n" + "0000000000000000000000000000000000000000000000000000000000000000  Setup.exe");
+            Assert(conflictSums.Count == 0, "Conflicting duplicate SHA256SUMS entries must be rejected");
+
+            string draftErr;
+            Assert(UpdateChecker.ParseReleaseJson("{\"tag_name\":\"v9.9.9\",\"draft\":true}", "1.0.0", out draftErr) == null, "Draft release must be rejected");
+            Assert(UpdateChecker.ParseReleaseJson("{\"tag_name\":\"v9.9.9\",\"prerelease\":true}", "1.0.0", out draftErr) == null, "Prerelease must be rejected");
+
+            string curlyEscaped = UpdateChecker.EscapePowerShellSingleQuoted("O\u2019Brien's\u2018App");
+            Assert(curlyEscaped.Contains("''") && curlyEscaped.Contains("\u2019\u2019") && curlyEscaped.Contains("\u2018\u2018"),
+                "Unicode curly quotes must be doubled for PowerShell 5.1");
 
             string jsonWithSums = "{" +
                 "\"tag_name\":\"v1.19.0\"," +
@@ -914,11 +933,13 @@ namespace AntigravitySwitcherTests
 
             string script = UpdateChecker.BuildPortableReplaceScript(1234, @"C:\Temp\O'Brien\new.exe", @"C:\Apps\O'Brien\Antigravity Switcher.exe", @"C:\Temp\O'Brien");
             Assert(script.Contains("O''Brien"), "Single quotes must be escaped in PowerShell script");
+            Assert(script.Contains("$ErrorActionPreference = 'Stop'"), "Self-replace script must fail fast with Stop");
             Assert(script.Contains(".old"), "Script must keep .old backup for rollback");
             Assert(UpdateChecker.CanWriteToDirectory(dir), "Temp directory should be writable");
 
-            AssertEqual("Setup.exe", UpdateChecker.SanitizeAssetFileName(@"..\..\Setup.exe"), "Asset filename must strip traversal");
+            AssertEqual("", UpdateChecker.SanitizeAssetFileName(@"..\..\Setup.exe"), "Asset filename with traversal must be rejected");
             AssertEqual("", UpdateChecker.SanitizeAssetFileName(".."), "Dot-dot asset name must be rejected");
+            AssertEqual("Setup.exe", UpdateChecker.SanitizeAssetFileName("Setup.exe"), "Clean leaf asset name must be accepted");
             string capText;
             using (var ms = new MemoryStream(Encoding.UTF8.GetBytes("hello world")))
             {
@@ -930,6 +951,66 @@ namespace AntigravitySwitcherTests
             }
             Assert(UpdateChecker.IsTrustedApiResponseUri(new Uri("https://api.github.com/repos/a/b")), "api.github.com HTTPS allowed");
             Assert(!UpdateChecker.IsTrustedApiResponseUri(new Uri("https://evil.example/repos/a/b")), "Non-api.github.com host rejected");
+        }
+
+        private static void TestReleaseSignatureVerification()
+        {
+            string pinned = UpdateChecker.PinnedReleasePublicKeyXml;
+            Assert(!string.IsNullOrWhiteSpace(pinned), "Pinned public key must not be empty");
+            Assert(!pinned.Contains("<D>") && !pinned.Contains("<P>") && !pinned.Contains("<Q>"),
+                "Pinned key must NEVER contain private key parameters");
+            using (var checkPinned = new RSACryptoServiceProvider(new CspParameters(24)))
+            {
+                checkPinned.PersistKeyInCsp = false;
+                checkPinned.FromXmlString(pinned);
+                Assert(checkPinned.PublicOnly && checkPinned.KeySize == 3072, "Pinned key must be a 3072-bit public-only RSA key");
+            }
+
+            byte[] sample = Encoding.UTF8.GetBytes("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Antigravity-Switcher-Setup-2.0.0.exe\n");
+            string sha256Oid = CryptoConfig.MapNameToOID("SHA256");
+            string pubXml;
+            string privXml;
+            byte[] sigBytes;
+            using (var rsa = new RSACryptoServiceProvider(3072, new CspParameters(24)))
+            {
+                rsa.PersistKeyInCsp = false;
+                pubXml = rsa.ToXmlString(false);
+                privXml = rsa.ToXmlString(true);
+                sigBytes = rsa.SignData(sample, sha256Oid);
+            }
+            string sigB64 = Convert.ToBase64String(sigBytes);
+            Assert(UpdateChecker.VerifyDetachedRsaSignature(sample, sigB64 + "\r\n", pubXml), "Valid RSA-3072 SHA-256 signature must verify");
+
+            byte[] tamperedData = (byte[])sample.Clone();
+            tamperedData[0] ^= 0x01;
+            Assert(!UpdateChecker.VerifyDetachedRsaSignature(tamperedData, sigB64, pubXml), "Tampered checksum bytes must be rejected");
+
+            byte[] tamperedSig = (byte[])sigBytes.Clone();
+            tamperedSig[0] ^= 0x01;
+            Assert(!UpdateChecker.VerifyDetachedRsaSignature(sample, Convert.ToBase64String(tamperedSig), pubXml), "Tampered signature must be rejected");
+
+            Assert(!UpdateChecker.VerifyDetachedRsaSignature(sample, sigB64, pinned), "Signature from wrong key must be rejected");
+            Assert(!UpdateChecker.VerifyDetachedRsaSignature(sample, sigB64, privXml), "Private key XML must be rejected by verifier");
+            Assert(!UpdateChecker.VerifyDetachedRsaSignature(sample, "not-base64!!!", pubXml), "Invalid base64 must be rejected");
+            Assert(!UpdateChecker.VerifyDetachedRsaSignature(sample, "", pubXml), "Empty signature must be rejected");
+
+            string jsonWithSig = "{" +
+                "\"tag_name\":\"v2.0.0\"," +
+                "\"html_url\":\"https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/tag/v2.0.0\"," +
+                "\"assets\":[" +
+                    "{\"name\":\"SHA256SUMS.txt\",\"size\":213,\"browser_download_url\":\"https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/download/v2.0.0/SHA256SUMS.txt\"}," +
+                    "{\"name\":\"SHA256SUMS.txt.sig\",\"size\":513,\"browser_download_url\":\"https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/download/v2.0.0/SHA256SUMS.txt.sig\"}," +
+                    "{\"name\":\"Antigravity-Switcher-Setup-2.0.0.exe\",\"size\":2400000,\"browser_download_url\":\"https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/download/v2.0.0/Antigravity-Switcher-Setup-2.0.0.exe\"}" +
+                "]" +
+            "}";
+            string err;
+            UpdateInfo info = UpdateChecker.ParseReleaseJson(jsonWithSig, "1.21.1", out err);
+            Assert(info != null && !string.IsNullOrEmpty(info.ChecksumsSigDownloadUrl), "ChecksumsSigDownloadUrl must be populated");
+            Assert(info.ChecksumsSigSizeBytes == 513, "ChecksumsSigSizeBytes mismatch");
+
+            string jsonBadSigHost = jsonWithSig.Replace("https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/download/v2.0.0/SHA256SUMS.txt.sig", "https://evil.example/SHA256SUMS.txt.sig");
+            UpdateInfo badInfo = UpdateChecker.ParseReleaseJson(jsonBadSigHost, "1.21.1", out err);
+            Assert(badInfo != null && string.IsNullOrEmpty(badInfo.ChecksumsSigDownloadUrl), "Untrusted signature URL must be rejected");
         }
 
         private static void TestAutoCheckUpdatesBackCompat(string root)
@@ -1072,22 +1153,6 @@ namespace AntigravitySwitcherTests
             Assert(empty != null && empty.Groups.Count == 0, "Empty groups must return empty snapshot");
         }
 
-        private static void TestLanguageServerQuotaUuidScan()
-        {
-            byte[] buf = Encoding.ASCII.GetBytes(
-                "xx 123e4567-e89b-42d3-a456-426614174000 yy " +
-                "123e4567-e89b-12d3-a456-426614174000 " +
-                "123e4567-e89b-42d3-7456-426614174000 " +
-                "ABCDEF01-2345-4678-9ABC-DEF012345678 end"
-            );
-            List<string> u = LanguageServerQuota.ExtractUuidV4Candidates(buf);
-            Assert(u.Count == 2, "Expected 2 UUID v4 candidates, got " + u.Count);
-            AssertEqual("123e4567-e89b-42d3-a456-426614174000", u[0], "First UUID mismatch");
-            AssertEqual("abcdef01-2345-4678-9abc-def012345678", u[1], "Second UUID must be lowercased");
-            Assert(LanguageServerQuota.ExtractUuidV4Candidates(null).Count == 0, "Null buffer must return empty");
-            Assert(LanguageServerQuota.ExtractUuidV4Candidates(new byte[10]).Count == 0, "Short buffer must return empty");
-        }
-
         private static void TestPreserveAvailableModels(string root)
         {
             string dir = NewSubDir(root, "quota-models-preserve");
@@ -1125,132 +1190,6 @@ namespace AntigravitySwitcherTests
             AssertEqual(Path.GetFullPath(lsPath), LanguageServerQuota.FindLanguageServerExe(fakeExe, false), "language_server.exe under resources/bin must be found");
         }
 
-        private static void TestLanguageServerCsrfRetryOnUnauthorized()
-        {
-            const string expectedToken = "11111111-2222-4333-8444-555555555555";
-            const string okBody = "{\"response\":{\"groups\":[{\"displayName\":\"Gemini\",\"buckets\":[{\"window\":\"5h\",\"remainingFraction\":0.5}]}]}}";
-            var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            var stop = new ManualResetEvent(false);
-            int requestCount = 0;
-            var server = new Thread(delegate()
-            {
-                while (!stop.WaitOne(0))
-                {
-                    try
-                    {
-                        if (!listener.Pending())
-                        {
-                            Thread.Sleep(5);
-                            continue;
-                        }
-                        using (TcpClient client = listener.AcceptTcpClient())
-                        {
-                            Interlocked.Increment(ref requestCount);
-                            client.ReceiveTimeout = 3000;
-                            NetworkStream ns = client.GetStream();
-                            var sb = new StringBuilder();
-                            byte[] buf = new byte[4096];
-                            int headerEnd = -1;
-                            while (headerEnd < 0)
-                            {
-                                int n = ns.Read(buf, 0, buf.Length);
-                                if (n <= 0) break;
-                                sb.Append(Encoding.ASCII.GetString(buf, 0, n));
-                                headerEnd = sb.ToString().IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                            }
-                            string headers = sb.ToString();
-                            int cl = 0;
-                            string token = "";
-                            foreach (string line in headers.Split(new string[] { "\r\n" }, StringSplitOptions.None))
-                            {
-                                if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    int.TryParse(line.Substring("Content-Length:".Length).Trim(), out cl);
-                                }
-                                else if (line.StartsWith("x-codeium-csrf-token:", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    token = line.Substring("x-codeium-csrf-token:".Length).Trim();
-                                }
-                            }
-                            int bodyStart = headers.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4;
-                            int have = bodyStart > 3 && bodyStart <= headers.Length
-                                ? Encoding.ASCII.GetByteCount(headers.Substring(bodyStart))
-                                : 0;
-                            while (have < cl)
-                            {
-                                int n = ns.Read(buf, 0, buf.Length);
-                                if (n <= 0) break;
-                                have += n;
-                            }
-
-                            bool ok = string.Equals(token, expectedToken, StringComparison.Ordinal);
-                            byte[] respBody = Encoding.UTF8.GetBytes(ok ? okBody : "unauthorized\n");
-                            string statusLine = ok ? "HTTP/1.1 200 OK" : "HTTP/1.1 401 Unauthorized";
-                            string respHeaders = statusLine + "\r\nContent-Type: application/json\r\nContent-Length: " +
-                                respBody.Length.ToString() + "\r\nConnection: close\r\n\r\n";
-                            byte[] head = Encoding.ASCII.GetBytes(respHeaders);
-                            ns.Write(head, 0, head.Length);
-                            ns.Write(respBody, 0, respBody.Length);
-                            ns.Flush();
-                        }
-                    }
-                    catch
-                    {
-                        if (stop.WaitOne(0)) break;
-                    }
-                }
-            });
-            server.IsBackground = true;
-            server.Start();
-            try
-            {
-                var candidates = new List<string>
-                {
-                    "aaaaaaaa-1111-4222-8333-444444444444",
-                    "bbbbbbbb-1111-4222-8333-444444444444",
-                    expectedToken
-                };
-                QuotaSnapshot snap;
-                int usedPort;
-                string usedToken;
-                bool found = LanguageServerQuota.TryQueryPortsWithCandidates(
-                    new int[] { port }, candidates, 10, 10000, out snap, out usedPort, out usedToken);
-                Assert(found && snap != null && snap.Groups.Count == 1, "CSRF retry after 401 unauthorized must succeed on a later candidate");
-                AssertEqual(expectedToken, usedToken, "Used token mismatch");
-                Assert(usedPort == port, "Used port mismatch");
-                Assert(requestCount >= 3, "Expected at least 3 HTTP attempts (2 unauthorized + 1 ok), got " + requestCount);
-                Assert(Math.Abs(snap.Groups[0].Buckets[0].RemainingFraction - 0.5) < 1e-9, "Parsed bucket fraction mismatch");
-
-                // All wrong candidates must fail (no crash) when none matches.
-                var wrong = new List<string> { "cccccccc-1111-4222-8333-444444444444", "dddddddd-1111-4222-8333-444444444444" };
-                QuotaSnapshot snap2;
-                int port2;
-                string tok2;
-                Assert(!LanguageServerQuota.TryQueryPortsWithCandidates(new int[] { port }, wrong, 10, 10000, out snap2, out port2, out tok2),
-                    "No matching candidate must return false");
-            }
-            finally
-            {
-                stop.Set();
-                try { listener.Stop(); } catch { }
-                try { server.Join(2000); } catch { }
-            }
-        }
-
-        private static void TestLanguageServerPrioritizedUuidScan()
-        {
-            string farUuid = "11111111-2222-4333-8444-555555555555";
-            string nearUuid = "99999999-8888-4777-8666-555555555555";
-            string text = farUuid + new string('x', 700) + " csrf_token=" + nearUuid + new string('y', 40);
-            List<string> list = LanguageServerQuota.ExtractUuidV4CandidatesPrioritized(Encoding.ASCII.GetBytes(text));
-            Assert(list.Count == 2, "Expected 2 prioritized UUID candidates, got " + list.Count);
-            AssertEqual(nearUuid, list[0], "UUID near csrf marker must be prioritized first");
-            AssertEqual(farUuid, list[1], "Far UUID must come second");
-            Assert(LanguageServerQuota.ExtractUuidV4CandidatesPrioritized(null).Count == 0, "Null buffer must return empty");
-        }
-
         private static void TestLanguageServerProfileMatch(string root)
         {
             Assert(!LanguageServerQuota.CommandLineIsMainAntigravityInstance("\"C:\\app\\Antigravity.exe\" --type=renderer"), "Chromium child must not be a main instance");
@@ -1276,44 +1215,6 @@ namespace AntigravitySwitcherTests
             Assert(other.HasValue && !other.Value, "Different user-data-dir must not match");
 
             Assert(!LanguageServerQuota.DoesCommandLinesUseProfile(null, expected, false).HasValue, "Null command lines must return null");
-        }
-
-        private static void TestLanguageServerPortEnumerationAndLockedLog(string root)
-        {
-            // 1) TCP listener enumeration by PID (iphlpapi GetExtendedTcpTable)
-            var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            try
-            {
-                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-                int selfPid;
-                using (var self = System.Diagnostics.Process.GetCurrentProcess()) { selfPid = self.Id; }
-                int[] ports = LanguageServerQuota.GetListeningPortsForPid(selfPid);
-                Assert(Array.IndexOf(ports, port) >= 0, "GetListeningPortsForPid must include the active listener port " + port);
-                Assert(LanguageServerQuota.GetListeningPortsForPid(0).Length == 0, "PID 0 must return no ports");
-            }
-            finally
-            {
-                try { listener.Stop(); } catch { }
-            }
-
-            // 2) Reading language_server.log while another handle (the running LS) keeps it open for writing
-            string logPath = Path.Combine(NewSubDir(root, "ls-log"), "language_server.log");
-            File.WriteAllText(logPath,
-                "I1221 17:29:21.753260 1 server.go:1727] Language server listening on random port at 61111 for HTTP\r\n" +
-                "I1221 17:29:22.000000 1 server.go:1727] Language server listening on random port at 62222 for HTTP\r\n",
-                new UTF8Encoding(false));
-            using (var writer = new FileStream(logPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
-            {
-                bool readAllTextFailed = false;
-                try { File.ReadAllText(logPath); }
-                catch (IOException) { readAllTextFailed = true; }
-                Assert(readAllTextFailed, "File.ReadAllText (FileShare.Read) is expected to fail while the log is held open for writing");
-
-                int[] logPorts = LanguageServerQuota.ReadPortsFromLanguageServerLogFile(logPath);
-                Assert(logPorts.Length == 1 && logPorts[0] == 62222, "Last logged port must be read with ReadWrite sharing");
-            }
-            Assert(LanguageServerQuota.ReadPortsFromLanguageServerLogFile(Path.Combine(root, "missing.log")).Length == 0, "Missing log must return no ports");
         }
 
         private static void TestLanguageServerSameAccountMatch(string root)
@@ -1362,10 +1263,20 @@ namespace AntigravitySwitcherTests
             Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mixed, defaultDir, "rtabshan33@gmail.com"),
                 "Mixed accounts across running instances must not match");
 
-            AssertEqual(defaultDir, LanguageServerQuota.FindRunningDataDirForAccount(mainDefault, defaultDir, "rtabshan33@gmail.com"),
-                "Matching running instance must expose its data dir");
-            Assert(LanguageServerQuota.FindRunningDataDirForAccount(mainDefault, defaultDir, "mark.rmn.7769@gmail.com") == null,
-                "Non-matching account must return null data dir");
+            // C1 regression test: poisoned default app_storage.json matching quotaswap.marker MUST NOT match!
+            string storeDir = NewSubDir(root, "samematch-store");
+            var markerStore = new ProfileStore(storeDir);
+            DateTime writeUtc = File.GetLastWriteTimeUtc(Path.Combine(defaultDir, "app_storage.json"));
+            QuotaService.PersistQuotaSwapMarker(markerStore, writeUtc);
+            try
+            {
+                Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "rtabshan33@gmail.com", markerStore),
+                    "Default app_storage.json matching quotaswap.marker must NEVER be trusted");
+            }
+            finally
+            {
+                QuotaService.LastQuotaSwapDefaultStorageWriteUtc = DateTime.MinValue;
+            }
         }
 
         private static void TestLanguageServerTempPidRegistry(string root)
@@ -1440,9 +1351,10 @@ namespace AntigravitySwitcherTests
             }
 
             string regRoot = NewSubDir(root, "templs-reg-concurrent");
+            string regPath = LanguageServerQuota.GetTempPidRegistryPath(regRoot);
             var exceptions = new List<Exception>();
             var exLock = new object();
-            var threads = new List<System.Threading.Thread>();
+            var regThreads = new List<System.Threading.Thread>();
             for (int t = 0; t < 4; t++)
             {
                 int basePid = 100000 + t * 100;
@@ -1452,9 +1364,7 @@ namespace AntigravitySwitcherTests
                     {
                         for (int i = 0; i < 15; i++)
                         {
-                            int fakePid = basePid + i;
-                            LanguageServerQuota.RegisterTempPid(regRoot, fakePid, 123456L);
-                            LanguageServerQuota.UnregisterTempPid(regRoot, fakePid);
+                            LanguageServerQuota.RegisterTempPid(regRoot, basePid + i, 123456L);
                         }
                     }
                     catch (Exception ex)
@@ -1462,13 +1372,88 @@ namespace AntigravitySwitcherTests
                         lock (exLock) { exceptions.Add(ex); }
                     }
                 });
-                threads.Add(th);
+                regThreads.Add(th);
                 th.Start();
             }
-            foreach (var th in threads) th.Join();
-            Assert(exceptions.Count == 0, "Concurrent Register/UnregisterTempPid must not throw: " + (exceptions.Count > 0 ? exceptions[0].Message : ""));
-            string regPath = LanguageServerQuota.GetTempPidRegistryPath(regRoot);
+            foreach (var th in regThreads) th.Join();
+            Assert(exceptions.Count == 0, "Concurrent RegisterTempPid must not throw: " + (exceptions.Count > 0 ? exceptions[0].Message : ""));
+            Assert(File.Exists(regPath), "Registry file must exist after concurrent registrations");
+            string[] savedLines = File.ReadAllLines(regPath, Encoding.UTF8);
+            Assert(savedLines.Length == 60, "Expected all 60 concurrent PID entries persisted, got " + savedLines.Length);
+
+            var unregThreads = new List<System.Threading.Thread>();
+            for (int t = 0; t < 4; t++)
+            {
+                int basePid = 100000 + t * 100;
+                var th = new System.Threading.Thread(delegate()
+                {
+                    try
+                    {
+                        for (int i = 0; i < 15; i++)
+                        {
+                            LanguageServerQuota.UnregisterTempPid(regRoot, basePid + i);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        lock (exLock) { exceptions.Add(ex); }
+                    }
+                });
+                unregThreads.Add(th);
+                th.Start();
+            }
+            foreach (var th in unregThreads) th.Join();
+            Assert(exceptions.Count == 0, "Concurrent UnregisterTempPid must not throw: " + (exceptions.Count > 0 ? exceptions[0].Message : ""));
             Assert(!File.Exists(regPath), "Registry file should be removed after all concurrent PIDs are unregistered");
+        }
+
+        private static void TestNativeProcessEnvBlock()
+        {
+            var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            overrides["AGY_TEST_KEY"] = "val1";
+            string block = NativeProcess.BuildCleanEnvironmentBlockString(overrides);
+            Assert(block.Contains("AGY_TEST_KEY=val1\0"), "Override variable must appear in env block");
+            Assert(block.EndsWith("\0\0"), "Windows Unicode env block must end with double NUL");
+            AssertEqual("\"a b\\\"c\\\\\"", NativeProcess.QuoteArg("a b\"c\\"), "Win32 QuoteArg escaping mismatch");
+        }
+
+        private static void TestQuotaNonFiniteAndNullSafety()
+        {
+            var q = new QuotaSnapshot
+            {
+                Groups = new List<QuotaGroup>
+                {
+                    null,
+                    new QuotaGroup
+                    {
+                        Name = "G",
+                        Buckets = new List<QuotaBucket>
+                        {
+                            null,
+                            new QuotaBucket { Window = "5h", RemainingFraction = double.NaN },
+                            new QuotaBucket { Window = "weekly", RemainingFraction = double.PositiveInfinity },
+                            new QuotaBucket { Window = "other", RemainingFraction = 0.75 }
+                        }
+                    }
+                }
+            };
+            string summary = QuotaService.FormatShortSummary(q);
+            AssertEqual("other: 75%", summary, "NaN/Infinity/null buckets must be skipped safely");
+            string report = QuotaService.FormatDetailedReport(new ProfileItem { Id = "x", Name = "X", Quota = q });
+            Assert(!report.Contains("-2147483648"), "NaN must never overflow to int.MinValue");
+        }
+
+        private static void TestProfileStoreHardening(string root)
+        {
+            AssertEqual("con-p", ProfileStore.SanitizeProfileId("CON"), "Reserved device name CON must be suffixed");
+            AssertEqual("nul-p", ProfileStore.GenerateProfileId("NUL"), "Reserved device name NUL must be suffixed");
+
+            string roDir = NewSubDir(root, "ps-readonly");
+            var store = new ProfileStore(roDir);
+            string warn;
+            SwitcherConfig cfg = store.LoadReadOnly(out warn);
+            Assert(cfg != null && cfg.Profiles.Count == 1, "LoadReadOnly must return default config");
+            Assert(!File.Exists(store.ConfigPath), "LoadReadOnly must never create profiles.json");
         }
 
         private static void TestPluginInstallerPathAndLifecycle(string root)
@@ -1506,6 +1491,175 @@ namespace AntigravitySwitcherTests
             // Allow deleting exact expected account-switcher dir
             PluginInstaller.UninstallFrom(targetDir, pluginsRoot);
             Assert(!Directory.Exists(targetDir), "UninstallFrom must remove exact plugin directory");
+        }
+
+        private static string GetArgValue(string[] args, string flag)
+        {
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (string.Equals(args[i], flag, StringComparison.Ordinal)) return args[i + 1];
+            }
+            return "";
+        }
+
+        private static void WriteHttpResponse(NetworkStream stream, int statusCode, string reason, string jsonBody)
+        {
+            byte[] bodyBytes = Encoding.UTF8.GetBytes(jsonBody ?? "");
+            string header =
+                "HTTP/1.1 " + statusCode + " " + reason + "\r\n" +
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                "Content-Length: " + bodyBytes.Length + "\r\n" +
+                "Connection: close\r\n\r\n";
+            byte[] headerBytes = Encoding.ASCII.GetBytes(header);
+            stream.Write(headerBytes, 0, headerBytes.Length);
+            if (bodyBytes.Length > 0) stream.Write(bodyBytes, 0, bodyBytes.Length);
+            stream.Flush();
+        }
+
+        private static int RunStubLanguageServer(string[] args)
+        {
+            string version = GetArgValue(args, "--override_ide_version");
+            string appDataDir = GetArgValue(args, "--app_data_dir");
+            string csrf = Environment.GetEnvironmentVariable("ANTIGRAVITY_SERVER_CSRF_TOKEN") ?? "";
+            string bootstrap = Environment.GetEnvironmentVariable("AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP") ?? "";
+
+            Guid parsedCsrf;
+            if (!Guid.TryParse(csrf, out parsedCsrf)) return 11;
+            if (bootstrap != "1") return 12;
+            if (!appDataDir.StartsWith("agy-quota-", StringComparison.Ordinal)) return 13;
+            foreach (string a in args)
+            {
+                if (a != null && a.IndexOf(csrf, StringComparison.OrdinalIgnoreCase) >= 0) return 14;
+            }
+
+            if (version == "1.0.2")
+            {
+                return 42;
+            }
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            try
+            {
+                listener.Start();
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                Console.Error.WriteLine("listening on random port at " + port + " for HTTP");
+                Console.Error.Flush();
+
+                IAsyncResult ar = listener.BeginAcceptTcpClient(null, null);
+                if (!ar.AsyncWaitHandle.WaitOne(10000)) return 15;
+                using (TcpClient client = listener.EndAcceptTcpClient(ar))
+                using (NetworkStream stream = client.GetStream())
+                {
+                    client.ReceiveTimeout = 5000;
+                    client.SendTimeout = 5000;
+                    var raw = new List<byte>();
+                    byte[] buf = new byte[4096];
+                    int headerEnd = -1;
+                    while (raw.Count < 65536)
+                    {
+                        int n = stream.Read(buf, 0, buf.Length);
+                        if (n <= 0) break;
+                        for (int i = 0; i < n; i++) raw.Add(buf[i]);
+                        byte[] arr = raw.ToArray();
+                        for (int i = 0; i <= arr.Length - 4; i++)
+                        {
+                            if (arr[i] == 13 && arr[i + 1] == 10 && arr[i + 2] == 13 && arr[i + 3] == 10)
+                            {
+                                headerEnd = i + 4;
+                                break;
+                            }
+                        }
+                        if (headerEnd >= 0) break;
+                    }
+                    if (headerEnd < 0) return 16;
+
+                    byte[] allBytes = raw.ToArray();
+                    string headerText = Encoding.ASCII.GetString(allBytes, 0, headerEnd);
+                    string[] headerLines = headerText.Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
+                    string reqLine = headerLines.Length > 0 ? headerLines[0] : "";
+                    string gotCsrf = "";
+                    int contentLength = 0;
+                    foreach (string hl in headerLines)
+                    {
+                        int colon = hl.IndexOf(':');
+                        if (colon <= 0) continue;
+                        string key = hl.Substring(0, colon).Trim();
+                        string val = hl.Substring(colon + 1).Trim();
+                        if (string.Equals(key, "x-codeium-csrf-token", StringComparison.OrdinalIgnoreCase)) gotCsrf = val;
+                        else if (string.Equals(key, "content-length", StringComparison.OrdinalIgnoreCase)) int.TryParse(val, out contentLength);
+                    }
+
+                    int alreadyBody = allBytes.Length - headerEnd;
+                    var bodyStream = new MemoryStream();
+                    if (alreadyBody > 0) bodyStream.Write(allBytes, headerEnd, alreadyBody);
+                    while (bodyStream.Length < contentLength && bodyStream.Length < 65536)
+                    {
+                        int n = stream.Read(buf, 0, buf.Length);
+                        if (n <= 0) break;
+                        bodyStream.Write(buf, 0, n);
+                    }
+                    string bodyText = Encoding.UTF8.GetString(bodyStream.ToArray());
+
+                    if (!reqLine.StartsWith("POST /exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary ", StringComparison.Ordinal))
+                    {
+                        WriteHttpResponse(stream, 400, "Bad Request", "{\"error\":\"bad path\"}");
+                        return 0;
+                    }
+                    if (!string.Equals(gotCsrf, csrf, StringComparison.Ordinal))
+                    {
+                        WriteHttpResponse(stream, 400, "Bad Request", "{\"error\":\"bad csrf\"}");
+                        return 0;
+                    }
+                    if (bodyText.IndexOf("\"forceRefresh\":true", StringComparison.Ordinal) < 0)
+                    {
+                        WriteHttpResponse(stream, 400, "Bad Request", "{\"error\":\"bad body\"}");
+                        return 0;
+                    }
+
+                    if (version == "1.0.1")
+                    {
+                        WriteHttpResponse(stream, 401, "Unauthorized", "{\"error\":\"unauthorized\"}");
+                        return 0;
+                    }
+
+                    string okJson = "{\"response\":{\"groups\":[{\"displayName\":\"Gemini Models\",\"buckets\":[{\"bucketId\":\"b-5h\",\"displayName\":\"Five Hour\",\"window\":\"5h\",\"remainingFraction\":0.72,\"resetTime\":\"2026-12-23T00:00:00Z\"},{\"bucketId\":\"b-wk\",\"displayName\":\"Weekly\",\"window\":\"weekly\",\"remainingFraction\":0.91,\"resetTime\":\"2026-12-29T00:00:00Z\"}]}]}}";
+                    WriteHttpResponse(stream, 200, "OK", okJson);
+                    return 0;
+                }
+            }
+            catch
+            {
+                return 19;
+            }
+            finally
+            {
+                try { listener.Stop(); } catch { }
+            }
+        }
+
+        private static void TestRunTempLanguageServerQuota(string root)
+        {
+            string regRoot = NewSubDir(root, "templs-reg");
+            string geminiRoot = NewSubDir(root, "templs-gemini");
+            string stubExe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            string regPath = LanguageServerQuota.GetTempPidRegistryPath(regRoot);
+
+            string err;
+            QuotaSnapshot ok = LanguageServerQuota.RunTempLanguageServerQuota(stubExe, "1.0.0", regRoot, geminiRoot, 10000, out err);
+            Assert(ok != null && ok.Groups.Count == 1 && ok.Groups[0].Buckets.Count == 2,
+                "Happy-path RunTempLanguageServerQuota failed: " + (err ?? "null"));
+            Assert(Math.Abs(ok.Groups[0].Buckets[0].RemainingFraction - 0.72) < 1e-9, "5h bucket mismatch");
+            Assert(Math.Abs(ok.Groups[0].Buckets[1].RemainingFraction - 0.91) < 1e-9, "Weekly bucket mismatch");
+            Assert(!File.Exists(regPath), "Temp PID registry must be cleaned up after success");
+            Assert(Directory.GetDirectories(geminiRoot, "agy-quota-*").Length == 0, "Temp agy-quota dir must not remain");
+
+            QuotaSnapshot unauth = LanguageServerQuota.RunTempLanguageServerQuota(stubExe, "1.0.1", regRoot, geminiRoot, 10000, out err);
+            Assert(unauth == null && (err ?? "").Contains("HTTP 401"), "Expected HTTP 401 error, got: " + (err ?? "null"));
+            Assert(!File.Exists(regPath), "Temp PID registry must be cleaned up after HTTP 401");
+
+            QuotaSnapshot exited = LanguageServerQuota.RunTempLanguageServerQuota(stubExe, "1.0.2", regRoot, geminiRoot, 10000, out err);
+            Assert(exited == null && (err ?? "").Contains("42"), "Expected exit code 42 error, got: " + (err ?? "null"));
+            Assert(!File.Exists(regPath), "Temp PID registry must be cleaned up after early exit");
         }
     }
 }

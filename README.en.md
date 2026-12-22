@@ -15,7 +15,7 @@
 
   <p>
     <a href="https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest">
-      <img src="https://img.shields.io/badge/Release-v1.16.2-2563EB?style=flat-square" alt="Release" />
+      <img src="https://img.shields.io/badge/Release-v1.22.0-2563EB?style=flat-square" alt="Release" />
     </a>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0891B2?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/.NET%20Framework-4.0%2B-047857?style=flat-square" alt=".NET Framework" />
@@ -39,12 +39,12 @@
 | **DPAPI-Protected Credential Switching** | Atomically saves and restores `gemini:antigravity` & `gemini:antigravity-unified` in Windows Credential Manager encrypted with `DataProtectionScope.CurrentUser` |
 | **Shared Chats & Workspaces** | Each account uses an isolated `--user-data-dir` under `%LOCALAPPDATA%\AntigravitySwitcher\profiles\`, while `%USERPROFILE%\.gemini\` remains shared and untouched |
 | **Cross-Process Lock & Rollback** | Acquires `switcher.agylock`, verifies `Antigravity.exe` & `language_server.exe` exit completely, and rolls back automatically on launch failure |
-| **Quota & Base Models Sync** | Displays `5h` and `weekly` limits, reset countdowns, and base model names via `agy.exe`; if `agy.exe` fails (e.g. eligibility/country error) it automatically falls back to the local `language_server` RPC |
-| **Per-Card & Sync-All Refresh** | Click `↻` on any card (even inactive ones without closing Antigravity) or **Sync All** at the bottom dock |
+| **Quota & Base Models Sync** | Displays `5h` and `weekly` limits, reset countdowns, and base model names via `agy.exe`; if `agy.exe` fails (e.g. eligibility/country error) it automatically falls back to an isolated temporary `language_server.exe` (no process memory scanning) |
+| **Per-Card & Sync-All Refresh** | Click `↻` on any card or **Sync All** at the bottom dock (shows a warning not to interact with Antigravity while syncing) |
 | **One-Click Add Account** | Creates a new isolated profile in one click and automatically picks up the Gmail address once you sign in inside Antigravity |
 | **Bilingual & Multi-Theme** | **English** (default) and **فارسی (RTL)** + **Dark / Light / System** themes |
 | **Privacy / Streamer Mode** | Masks Gmail addresses across cards, KPIs, and dialogs for safe screenshots and screen sharing |
-| **Auto-Update with SHA-256 Verification** | Optional startup check with green/red header status light, in-app download verified against `SHA256SUMS.txt`, and safe silent upgrade or portable self-replace |
+| **Signed Auto-Update (RSA-3072 + SHA-256)** | Optional startup check with green/red header status light, in-app download verified with a pinned offline RSA-3072 signature (`SHA256SUMS.txt.sig`) plus `SHA256SUMS.txt`, and safe silent upgrade or portable self-replace |
 | **Optional Antigravity Plugin** | **Add to Antigravity** installs the global `account-switcher` plugin (only this optional plugin requires **Node.js**) |
 
 ---
@@ -53,14 +53,14 @@
 
 Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest):
 
-1. **Windows Installer (Recommended):** `Antigravity-Switcher-Setup-1.19.3.exe`
-   - Per-user install to `%LOCALAPPDATA%\Programs\Antigravity Switcher\` (no Administrator prompt required)
+1. **Windows Installer (Recommended):** `Antigravity-Switcher-Setup-1.22.0.exe`
+   - Strictly per-user install (`PrivilegesRequired=lowest`) to `%LOCALAPPDATA%\Programs\Antigravity Switcher\` (no Administrator prompt)
    - Desktop & Start Menu shortcuts with the custom borderless icon
-   - Optional checkbox during setup: **Add optional shortcut plugin inside Antigravity** (`mcp_config.json` is generated dynamically at install time)
+   - Optional checkbox during setup: **Add optional shortcut plugin inside Antigravity** (`mcp_config.json` is generated dynamically at install time; auto-updates only when checked or an existing plugin is detected)
    - Clean uninstaller in **Add/Remove Programs** (keeps saved account profiles intact)
-2. **Portable Single-File Executable:** `Antigravity-Switcher-Portable-1.19.3.exe`
+2. **Portable Single-File Executable:** `Antigravity-Switcher-Portable-1.22.0.exe`
 
-> Verify downloads against `SHA256SUMS.txt` attached to each release. Because this open-source binary is unsigned, Windows SmartScreen may show a warning — choose **More info → Run anyway** after verifying the checksum. See [CHANGELOG.md](CHANGELOG.md) for the full release history.
+> The in-app updater verifies every release against a pinned offline **RSA-3072 / SHA-256** detached signature (`SHA256SUMS.txt.sig`) before trusting `SHA256SUMS.txt`, blocking tampered releases even if the GitHub repository or CI were compromised. Because the executable itself is not Authenticode-signed (Authenticode status is checked and logged, not blocked), Windows SmartScreen may still show a warning on first manual launch — choose **More info → Run anyway** after verifying the checksum. See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 ---
 
@@ -90,10 +90,10 @@ Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravit
 - Primary source: the official **`agy` CLI** (`%LOCALAPPDATA%\agy\bin\agy.exe`).
 - Click **`↻`** on any card to refresh just that account, or **Sync All** in the bottom dock.
 - Click the model count chip (e.g., **`2 models`**) to open the detailed quota and models modal.
-- **Automatic fallback:** if `agy.exe` fails (e.g. `Eligibility check failed` / unsupported country), the same quota is read from the local `language_server` RPC (`RetrieveUserQuotaSummary` with `forceRefresh`):
-  - Active profile: queried from the running `language_server` when Antigravity is running with that same profile (no closing or credential swap). If Antigravity is closed or running with a different profile, an isolated temporary `language_server` is started with the active account's live credentials (no swap when nothing else is running; the active profile's saved vault is swapped in temporarily and restored when another profile is running).
-  - Running Antigravity with another profile directory but the same account: if Antigravity runs on a different data directory (e.g. started from the Start menu on the `default` profile) yet is signed in with the **same e-mail as the target account** (read from the non-secret `agy.onboarding.lastLoginUsername` key of that directory's `app_storage.json`), the live session belongs to the target account: quota is read directly from the running `language_server`, no vault is required, and the live session is saved into that profile's vault after success. For an inactive target signed in this way, the temporary `language_server` uses the live credentials directly (no swap).
-  - Inactive profile: the profile's saved session is briefly applied from the DPAPI vault and an isolated temporary `language_server` is started, queried, then killed and the active session is restored (using the same QuotaSwap recovery journal).
+- **Automatic fallback (no process memory scanning):** if `agy.exe` fails (e.g. `Eligibility check failed` / unsupported country), the app spawns an isolated temporary `language_server.exe` with a self-generated CSRF token (`Guid.NewGuid()`) and queries its local `RetrieveUserQuotaSummary` RPC (`forceRefresh`):
+  - Active profile (or a running Antigravity instance verified by `agy.onboarding.lastLoginUsername` to belong to the same account, unless `quotaswap.marker` indicates a prior swap touch): runs the temporary `language_server` directly with the live credentials (no credential swap).
+  - Inactive profile: briefly applies the profile's saved session from the DPAPI vault, queries the temporary `language_server`, kills it, and restores the active session using the `QuotaSwap` recovery journal.
+  - During sync, an amber warning appears advising not to interact with Antigravity until syncing completes (because `QuotaSwap` temporarily shares Windows Credential Manager).
   - The model list is preserved from the profile's previous cached snapshot in this mode.
 
 <p align="center">
@@ -128,7 +128,11 @@ Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravit
 ├── profiles.json                            # Profile metadata, theme, language & cached quota
 ├── profiles.json.bak                        # Atomic backup for automatic recovery
 ├── switcher.agylock                         # Cross-process exclusive lock file
-├── switch.log                               # Non-secret step/PID diagnostic log
+├── switch.log                               # Non-secret step/PID diagnostic log (+ .old / .lock)
+├── switch.pending.dpapi                     # Transient DPAPI crash-recovery journal for switches
+├── quotaswap.pending.dpapi                  # Transient DPAPI crash-recovery journal for QuotaSwap
+├── quotaswap.marker                         # Timestamp guard preventing poisoned default email reads
+├── templs.pids                              # Active temporary language_server PID registry
 └── profiles\
     ├── default\credentials.dpapi (+ .bak)   # DPAPI-encrypted session snapshot
     └── <profile-id>\                        # Isolated --user-data-dir + credentials.dpapi
@@ -166,7 +170,7 @@ Download from [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravit
 
 ## Build from Source
 
-**Requirements:** Windows 10/11 (uses built-in `.NET Framework 4.0.30319 csc.exe` — no Visual Studio or Node.js required). **Inno Setup 6** is required only to build the Windows Installer.
+**Requirements:** Windows 10/11 (uses built-in `.NET Framework 4.0.30319 csc.exe` — no Visual Studio or Node.js required). **Inno Setup 6.3+** is required only to build the Windows Installer.
 
 ```powershell
 # Compile standalone single-file executable
@@ -175,8 +179,8 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 # Run automated tests (uses isolated temp directories, never live user data)
 powershell -ExecutionPolicy Bypass -File tests/RunTests.ps1
 
-# Build Installer (Setup.exe), Portable executable, and SHA256SUMS.txt
-powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.16.2
+# Build Installer (Setup.exe), Portable executable, SHA256SUMS.txt, and detached signature SHA256SUMS.txt.sig
+powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.22.0 -Sign
 
 # (Optional) Regenerate assets/app.ico and preview PNG
 powershell -ExecutionPolicy Bypass -File scripts/generate-icon.ps1
@@ -191,7 +195,7 @@ powershell -ExecutionPolicy Bypass -File scripts/generate-icon.ps1
 - **What if I move the portable `.exe` to a new folder?**
   Run it once from the new location and click **In Antigravity ✓** → **Update Shortcut** to update `launcher-config.json`.
 - **Why does quota sync use `agy.exe`, and what is the fallback?**
-  The primary source is the official read-only `agy.exe usage --json` and `agy.exe models`. If `agy.exe` fails (for example an eligibility/country error), the app automatically falls back to the local `language_server` RPC (`RetrieveUserQuotaSummary`), the same source Antigravity itself uses to display quota — against the running instance when it uses the active profile, otherwise a temporary isolated `language_server` (with the live credentials for the active profile, or the profile's stored session swapped in from the DPAPI vault for other profiles). No token is ever logged, printed, or stored in plaintext.
+  The primary source is the official read-only `agy.exe usage --json` and `agy.exe models`. If `agy.exe` fails (for example an eligibility/country error), the app automatically falls back to an isolated temporary `language_server.exe` with a self-generated CSRF token (no process memory scanning), querying `RetrieveUserQuotaSummary` over loopback HTTP — using live credentials when verified to belong to the target account, or temporarily swapping the target profile's DPAPI vault otherwise. No token is ever logged, printed, or stored in plaintext.
 
 ---
 

@@ -1,5 +1,12 @@
 name: CI
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [ main ]
@@ -19,13 +26,14 @@ on:
 jobs:
   build-and-test:
     runs-on: windows-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
 
@@ -45,6 +53,9 @@ jobs:
         run: |
           $exe = Join-Path $PWD 'Antigravity Switcher.exe'
           $ver = (& $exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "CLI --version exited with code $LASTEXITCODE"
+          }
           $expected = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
           if ($ver -ne $expected) {
             throw "Version mismatch: got '$ver', expected '$expected'"
@@ -65,7 +76,10 @@ jobs:
             "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
           ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
           if (-not $iscc) {
-            choco install innosetup -y --no-progress
+            choco install innosetup --version=6.4.1 -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "Inno Setup installation failed (exit $LASTEXITCODE)."
+            }
             $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           }
           if (-not (Test-Path -LiteralPath $iscc)) {
