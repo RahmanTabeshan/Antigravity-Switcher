@@ -3,6 +3,12 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.22.2] - 2026-12-22
+
+### Fixed
+- **رفع خطای نحوی اسکریپت داخلی پنل پلاگین MCP (`plugin/mcp_server.js`):** کاراکترهای `\n\n` در عبارت `'\\n\\nSkipped: '` داخل template literal تابع `buildLauncherHtml()` به‌صورت newline واقعی در رشتهٔ تک‌کوتیشن `<script>` تولید می‌شدند و کل اسکریپت پنل Account Switcher را با `SyntaxError: Invalid or unexpected token` از کار می‌انداختند (رگرسیون `v1.22.1`). اکنون به‌صورت `\\n\\n` escape شده‌اند.
+- **تست خودکار اسکریپت داخلی HTML (`tests/RunTests.ps1`):** استخراج `<script>...</script>` از خروجی واقعی `resources/read` و اجرای `node --check` روی آن تا این نوع باگ در تست‌ها و CI هرگز تکرار نشود.
+
 ## [1.22.1] - 2026-12-22
 
 ### Security

@@ -8,7 +8,7 @@ const { StringDecoder } = require('string_decoder');
 const { spawn } = require('child_process');
 
 const APP_URI = 'ui://account-switcher/launcher.html';
-const SERVER_INFO = { name: 'account-switcher', version: '1.22.1' };
+const SERVER_INFO = { name: 'account-switcher', version: '1.22.2' };
 const PROTOCOL_VERSION = '2025-03-26';
 const MAX_LOG_BYTES = 256 * 1024;
 const MAX_STDIN_LINE_BYTES = 1024 * 1024;
@@ -1026,8 +1026,8 @@ function buildLauncherHtml() {
       const msgText = (res && res.content && res.content[0] && res.content[0].text) ? res.content[0].text : '';
       if (res && res.isError) {
         setStatus(msgText || (lang === 'en' ? 'Sync failed.' : 'همگام‌سازی ناموفق بود.'));
-      } else if (msgText && msgText.indexOf('\n\nSkipped: ') >= 0) {
-        const skipPart = msgText.slice(msgText.indexOf('\n\nSkipped: ') + 2);
+      } else if (msgText && msgText.indexOf('\\n\\nSkipped: ') >= 0) {
+        const skipPart = msgText.slice(msgText.indexOf('\\n\\nSkipped: ') + 2);
         setStatus(skipPart);
       } else {
         setStatus(lang === 'en' ? 'Updated.' : 'به‌روزرسانی شد.', 2000);

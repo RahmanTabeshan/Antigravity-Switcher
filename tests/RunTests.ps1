@@ -189,6 +189,16 @@ function call(id, method, params) {
   const resRead = await call(4, 'resources/read', { uri: resList.result.resources[0].uri });
   const html = resRead.result.contents[0].text;
   assert(html.includes("version: '" + expectedVersion + "'"), 'appInfo.version in HTML must match expectedVersion');
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert(scriptMatch && scriptMatch[1], 'Launcher HTML must contain inline <script>');
+  const inlineJsPath = path.join(path.dirname(serverPath), 'launcher_inline_check.js');
+  fs.writeFileSync(inlineJsPath, scriptMatch[1], 'utf8');
+  try {
+    require('child_process').execFileSync(process.execPath, ['--check', inlineJsPath], { stdio: 'pipe' });
+  } finally {
+    try { fs.unlinkSync(inlineJsPath); } catch {}
+  }
+  assert(scriptMatch[1].includes("msgText.indexOf('\\n\\nSkipped: ')"), 'Inline script must keep escaped newline literal for Skipped check');
 
   currentStep = 'list_accounts';
   const listAcc = await call(5, 'tools/call', { name: 'list_accounts', arguments: {} });
