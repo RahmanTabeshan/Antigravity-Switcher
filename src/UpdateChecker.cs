@@ -71,8 +71,6 @@ namespace AntigravitySwitcher
             "github-releases.githubusercontent.com"
         };
 
-        private static readonly Regex StrictVersionRegex = new Regex(@"^\d+\.\d+\.\d+$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
         private static readonly object ActiveReqLock = new object();
         private static HttpWebRequest _activeDownloadReq;
 
@@ -129,6 +127,8 @@ namespace AntigravitySwitcher
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
             IntPtr pFileInfo = IntPtr.Zero;
             IntPtr pWvtData = IntPtr.Zero;
+            bool fileInfoMarshaled = false;
+            bool wvtDataMarshaled = false;
             try
             {
                 var fileInfo = new WINTRUST_FILE_INFO
@@ -140,6 +140,7 @@ namespace AntigravitySwitcher
                 };
                 pFileInfo = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WINTRUST_FILE_INFO)));
                 Marshal.StructureToPtr(fileInfo, pFileInfo, false);
+                fileInfoMarshaled = true;
 
                 var wvtData = new WINTRUST_DATA
                 {
@@ -149,10 +150,11 @@ namespace AntigravitySwitcher
                     dwUnionChoice = 1,       // WTD_CHOICE_FILE
                     pFileInfo = pFileInfo,
                     dwStateAction = 0,       // WTD_STATEACTION_IGNORE
-                    dwProvFlags = 0x10       // WTD_SAFER_FLAG
+                    dwProvFlags = 0x1000     // WTD_CACHE_ONLY_URL_RETRIEVAL (offline whole-chain revocation check)
                 };
                 pWvtData = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WINTRUST_DATA)));
                 Marshal.StructureToPtr(wvtData, pWvtData, false);
+                wvtDataMarshaled = true;
 
                 winTrustResult = WinVerifyTrust(IntPtr.Zero, new Guid(WinTrustActionGenericVerifyV2), pWvtData);
                 return winTrustResult == 0;
@@ -163,8 +165,10 @@ namespace AntigravitySwitcher
             }
             finally
             {
-                if (pFileInfo != IntPtr.Zero) Marshal.FreeHGlobal(pFileInfo);
+                if (wvtDataMarshaled) Marshal.DestroyStructure(pWvtData, typeof(WINTRUST_DATA));
                 if (pWvtData != IntPtr.Zero) Marshal.FreeHGlobal(pWvtData);
+                if (fileInfoMarshaled) Marshal.DestroyStructure(pFileInfo, typeof(WINTRUST_FILE_INFO));
+                if (pFileInfo != IntPtr.Zero) Marshal.FreeHGlobal(pFileInfo);
             }
         }
 
@@ -178,7 +182,12 @@ namespace AntigravitySwitcher
             if (rawPath.IndexOf('\\') >= 0) return false;
             string decoded;
             try { decoded = Uri.UnescapeDataString(rawPath); } catch { return false; }
-            if (decoded.IndexOf('\\') >= 0 || decoded.IndexOf("/../", StringComparison.Ordinal) >= 0 || decoded.EndsWith("/..", StringComparison.Ordinal))
+            if (decoded.IndexOf('\\') >= 0 || decoded.IndexOf('\0') >= 0 ||
+                decoded.IndexOf("/../", StringComparison.Ordinal) >= 0 ||
+                decoded.EndsWith("/..", StringComparison.Ordinal) ||
+                rawPath.IndexOf("%2f", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                rawPath.IndexOf("%5c", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                rawPath.IndexOf("%00", StringComparison.OrdinalIgnoreCase) >= 0)
                 return false;
             return true;
         }
@@ -336,7 +345,27 @@ namespace AntigravitySwitcher
                         req.AllowAutoRedirect = false;
                         req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
 
-                        resp = (HttpWebResponse)req.GetResponse();
+                        try
+                        {
+                            resp = (HttpWebResponse)req.GetResponse();
+                        }
+                        catch (WebException wex)
+                        {
+                            var wexResp = wex.Response as HttpWebResponse;
+                            if (wexResp != null && (int)wexResp.StatusCode == 308)
+                            {
+                                // .NET 4.x treats HTTP 308 as ProtocolError even with AllowAutoRedirect = false
+                                resp = wexResp;
+                            }
+                            else
+                            {
+                                if (wex.Response != null)
+                                {
+                                    try { wex.Response.Close(); } catch { }
+                                }
+                                throw;
+                            }
+                        }
                         int status = (int)resp.StatusCode;
                         if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
                         {
@@ -451,14 +480,18 @@ namespace AntigravitySwitcher
                 string sha256Oid = CryptoConfig.MapNameToOID("SHA256");
                 if (string.IsNullOrEmpty(sha256Oid)) return false;
 
-                // PROV_RSA_AES (24) is required on .NET 4.0 to verify SHA-256 RSA signatures cleanly
-                var csp = new CspParameters(24);
+                // PROV_RSA_AES (24) + CreateEphemeralKey avoids touching the user RSA key store on .NET 4.0
+                var csp = new CspParameters(24)
+                {
+                    Flags = CspProviderFlags.CreateEphemeralKey | CspProviderFlags.NoPrompt
+                };
                 using (var rsa = new RSACryptoServiceProvider(csp))
                 {
                     rsa.PersistKeyInCsp = false;
                     rsa.FromXmlString(publicKeyXml);
                     if (!rsa.PublicOnly || rsa.KeySize < 2048) return false;
                     if (sigBytes.Length != rsa.KeySize / 8) return false;
+                    if (!string.Equals(Convert.ToBase64String(sigBytes), cleanSig, StringComparison.Ordinal)) return false;
                     return rsa.VerifyData(data, sha256Oid, sigBytes);
                 }
             }
@@ -501,7 +534,7 @@ namespace AntigravitySwitcher
             try
             {
                 string root = GetUpdateStagingRoot();
-                if (!Directory.Exists(root) || ProfileStore.ContainsReparsePoint(root)) return;
+                if (!Directory.Exists(root) || ProfileStore.ContainsReparsePointInAncestors(root) || ProfileStore.ContainsReparsePoint(root)) return;
                 DateTime cutoff = DateTime.UtcNow.AddHours(-1);
                 foreach (string sub in Directory.GetDirectories(root))
                 {
@@ -566,19 +599,21 @@ namespace AntigravitySwitcher
                     return null;
                 }
 
-                string tagName = GetString(root, "tag_name");
-                string latestVer = NormalizeVersionString(tagName);
-                if (string.IsNullOrEmpty(latestVer) || !StrictVersionRegex.IsMatch(latestVer))
+                string tagName = GetString(root, "tag_name").Trim();
+                if (!Regex.IsMatch(tagName, @"^v?[0-9]+\.[0-9]+\.[0-9]+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
                 {
                     errorMessage = I18n.T("شمارهٔ نسخه در اطلاعات انتشار معتبر نیست.", "Release tag version was missing or invalid.");
                     return null;
                 }
+                string latestVer = NormalizeVersionString(tagName);
 
                 string htmlUrl = GetString(root, "html_url");
                 string body = GetString(root, "body").Trim();
                 if (body.Length > MaxReleaseNotesLength)
                 {
-                    body = body.Substring(0, MaxReleaseNotesLength).TrimEnd() + "\r\n...";
+                    int cut = MaxReleaseNotesLength;
+                    if (cut > 0 && char.IsHighSurrogate(body[cut - 1])) cut--;
+                    body = body.Substring(0, cut).TrimEnd() + "\r\n...";
                 }
 
                 var info = new UpdateInfo
@@ -700,7 +735,7 @@ namespace AntigravitySwitcher
 
         internal static string ComputeFileSha256Hex(string filePath)
         {
-            using (var sha = SHA256.Create())
+            using (var sha = new SHA256CryptoServiceProvider())
             using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 byte[] hash = sha.ComputeHash(fs);
@@ -724,24 +759,33 @@ namespace AntigravitySwitcher
         public static string CreateTempUpdateDir()
         {
             string root = GetUpdateStagingRoot();
+            if (ProfileStore.ContainsReparsePointInAncestors(root) || (Directory.Exists(root) && ProfileStore.ContainsReparsePoint(root)))
+            {
+                throw new InvalidOperationException("Refusing to stage updates under a symbolic link or junction.");
+            }
             string dir = Path.Combine(root, Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(dir);
             try
             {
-                // Restrict staging folder ACL to current user + SYSTEM + Administrators
-                SecurityIdentifier currentUser = WindowsIdentity.GetCurrent().User;
-                var sec = new DirectorySecurity();
-                sec.SetAccessRuleProtection(true, false);
-                sec.AddAccessRule(new FileSystemAccessRule(currentUser, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                Directory.SetAccessControl(dir, sec);
+                // Restrict staging folder ACL atomically at creation time on .NET 4.0
+                using (WindowsIdentity me = WindowsIdentity.GetCurrent())
+                {
+                    SecurityIdentifier currentUser = me.User;
+                    var sec = new DirectorySecurity();
+                    sec.SetAccessRuleProtection(true, false);
+                    sec.AddAccessRule(new FileSystemAccessRule(currentUser, FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                    sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                    sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                    Directory.CreateDirectory(root);
+                    Directory.CreateDirectory(dir, sec);
+                }
             }
-            catch
+            catch (Exception ex)
             {
+                Program.LogStep("CreateTempUpdateDir ACL setup failed: " + ex.GetType().Name);
+                throw;
             }
             return dir;
         }
@@ -813,26 +857,38 @@ namespace AntigravitySwitcher
                         req.AllowAutoRedirect = false;
 
                         lock (ActiveReqLock) { _activeDownloadReq = req; }
+                        if (isCancelled != null && isCancelled())
+                        {
+                            lock (ActiveReqLock) { _activeDownloadReq = null; }
+                            errorMessage = I18n.T("دانلود لغو شد.", "Download cancelled.");
+                            return false;
+                        }
                         try
                         {
                             resp = (HttpWebResponse)req.GetResponse();
                         }
                         catch (WebException wex)
                         {
-                            if (wex.Response != null)
+                            var wexResp = wex.Response as HttpWebResponse;
+                            if (wexResp != null && (int)wexResp.StatusCode == 308)
                             {
-                                try { wex.Response.Close(); } catch { }
+                                // .NET 4.x throws ProtocolError on HTTP 308 when AllowAutoRedirect = false
+                                resp = wexResp;
                             }
-                            if (isCancelled != null && isCancelled())
+                            else
                             {
-                                errorMessage = I18n.T("دانلود لغو شد.", "Download cancelled.");
-                                return false;
+                                if (wex.Response != null)
+                                {
+                                    try { wex.Response.Close(); } catch { }
+                                }
+                                lock (ActiveReqLock) { _activeDownloadReq = null; }
+                                if (isCancelled != null && isCancelled())
+                                {
+                                    errorMessage = I18n.T("دانلود لغو شد.", "Download cancelled.");
+                                    return false;
+                                }
+                                throw;
                             }
-                            throw;
-                        }
-                        finally
-                        {
-                            lock (ActiveReqLock) { _activeDownloadReq = null; }
                         }
 
                         int status = (int)resp.StatusCode;
@@ -841,6 +897,7 @@ namespace AntigravitySwitcher
                             string location = resp.Headers["Location"];
                             resp.Close();
                             resp = null;
+                            lock (ActiveReqLock) { _activeDownloadReq = null; }
                             if (string.IsNullOrWhiteSpace(location) || hop == MaxRedirects)
                             {
                                 errorMessage = I18n.T("مسیر دانلود نامعتبر است.", "Invalid or excessive download redirects.");
@@ -864,6 +921,11 @@ namespace AntigravitySwitcher
                         return false;
                     }
 
+                    if (resp.ContentLength > 0 && expectedSizeBytes > 0 && resp.ContentLength != expectedSizeBytes)
+                    {
+                        errorMessage = I18n.T("حجم فایل در پاسخ سرور با مقدار مورد انتظار همخوانی ندارد.", "Server Content-Length did not match expected asset size.");
+                        return false;
+                    }
                     long total = resp.ContentLength > 0 ? resp.ContentLength : expectedSizeBytes;
                     if (total > maxAllowedBytes)
                     {
@@ -882,6 +944,8 @@ namespace AntigravitySwitcher
                         }
                         byte[] buf = new byte[32768];
                         int lastPct = -1;
+                        long lastProgressMs = -100;
+                        var progSw = Stopwatch.StartNew();
                         int n;
                         while ((n = net.Read(buf, 0, buf.Length)) > 0)
                         {
@@ -900,9 +964,10 @@ namespace AntigravitySwitcher
                             if (onProgress != null)
                             {
                                 int pct = total > 0 ? (int)Math.Min(100, (received * 100L) / total) : -1;
-                                if (pct != lastPct || total <= 0)
+                                if (total > 0 ? (pct != lastPct) : (progSw.ElapsedMilliseconds - lastProgressMs >= 50))
                                 {
                                     lastPct = pct;
+                                    lastProgressMs = progSw.ElapsedMilliseconds;
                                     onProgress(pct, received, total);
                                 }
                             }
@@ -918,6 +983,7 @@ namespace AntigravitySwitcher
                 }
                 finally
                 {
+                    lock (ActiveReqLock) { _activeDownloadReq = null; }
                     if (resp != null)
                     {
                         try { resp.Close(); } catch { }
@@ -1001,6 +1067,46 @@ namespace AntigravitySwitcher
         private static string BuildPortableReplaceBody()
         {
             return
+                "function Get-AgySha256([string]$path) {\n" +
+                "  if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) {\n" +
+                "    return (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()\n" +
+                "  }\n" +
+                "  $sha = $null\n" +
+                "  $fs = $null\n" +
+                "  try {\n" +
+                "    $sha = [System.Security.Cryptography.SHA256]::Create()\n" +
+                "    $fs = [System.IO.File]::OpenRead($path)\n" +
+                "    return ([System.BitConverter]::ToString($sha.ComputeHash($fs))).Replace('-', '').ToLowerInvariant()\n" +
+                "  } finally {\n" +
+                "    if ($null -ne $fs) { try { $fs.Close() } catch {} }\n" +
+                "    if ($null -ne $sha) { try { $sha.Clear() } catch {} }\n" +
+                "  }\n" +
+                "}\n" +
+                "function Test-HasReparsePoint([string]$rootPath) {\n" +
+                "  $cur = [System.IO.Path]::GetFullPath($rootPath).TrimEnd('\\','/')\n" +
+                "  $drive = ([System.IO.Path]::GetPathRoot($cur)).TrimEnd('\\','/')\n" +
+                "  while ($cur -and ($cur -ine $drive)) {\n" +
+                "    try { if (([IO.File]::GetAttributes($cur) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $true } } catch { return $true }\n" +
+                "    $parent = [IO.Path]::GetDirectoryName($cur)\n" +
+                "    if (-not $parent -or ($parent -ieq $cur)) { break }\n" +
+                "    $cur = $parent.TrimEnd('\\','/')\n" +
+                "  }\n" +
+                "  $stack = New-Object System.Collections.Stack\n" +
+                "  $stack.Push($rootPath)\n" +
+                "  while ($stack.Count -gt 0) {\n" +
+                "    $d = [string]$stack.Pop()\n" +
+                "    try {\n" +
+                "      foreach ($f in [IO.Directory]::GetFiles($d)) {\n" +
+                "        if (([IO.File]::GetAttributes($f) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }\n" +
+                "      }\n" +
+                "      foreach ($sub in [IO.Directory]::GetDirectories($d)) {\n" +
+                "        if (([IO.File]::GetAttributes($sub) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }\n" +
+                "        $stack.Push($sub)\n" +
+                "      }\n" +
+                "    } catch { return $true }\n" +
+                "  }\n" +
+                "  return $false\n" +
+                "}\n" +
                 "$bak = $target + '.old'\n" +
                 "$newSibling = $target + '.new'\n" +
                 "$deadline = (Get-Date).AddSeconds(30)\n" +
@@ -1009,23 +1115,24 @@ namespace AntigravitySwitcher
                 "  Start-Sleep -Milliseconds 250\n" +
                 "}\n" +
                 "$replaced = $false\n" +
-                "$hashOk = $true\n" +
-                "if ($expectedHash.Length -eq 64) {\n" +
+                "$hashOk = $false\n" +
+                "if ($expectedHash -match '^[0-9a-f]{64}$') {\n" +
                 "  try {\n" +
-                "    $actual = (Get-FileHash -LiteralPath $staged -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()\n" +
-                "    if ($actual -ne $expectedHash) { $hashOk = $false }\n" +
+                "    $actual = Get-AgySha256 $staged\n" +
+                "    if ($actual -eq $expectedHash) { $hashOk = $true }\n" +
                 "  } catch { $hashOk = $false }\n" +
                 "}\n" +
                 "if ($hashOk) {\n" +
                 "  for ($i = 0; $i -lt 12; $i++) {\n" +
                 "    try {\n" +
+                "      if (-not (Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $bak)) {\n" +
+                "        Move-Item -LiteralPath $bak -Destination $target -Force -ErrorAction SilentlyContinue\n" +
+                "      }\n" +
                 "      if (Test-Path -LiteralPath $newSibling) { Remove-Item -LiteralPath $newSibling -Force -ErrorAction Stop }\n" +
                 "      Copy-Item -LiteralPath $staged -Destination $newSibling -Force -ErrorAction Stop\n" +
-                "      if ($expectedHash.Length -eq 64) {\n" +
-                "        $copiedHash = (Get-FileHash -LiteralPath $newSibling -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()\n" +
-                "        if ($copiedHash -ne $expectedHash) { throw 'Hash mismatch after staging copy' }\n" +
-                "      }\n" +
-                "      if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force -ErrorAction Stop }\n" +
+                "      $copiedHash = Get-AgySha256 $newSibling\n" +
+                "      if ($copiedHash -ne $expectedHash) { throw 'Hash mismatch after staging copy' }\n" +
+                "      if ((Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $bak)) { Remove-Item -LiteralPath $bak -Force -ErrorAction Stop }\n" +
                 "      if (Test-Path -LiteralPath $target) { Move-Item -LiteralPath $target -Destination $bak -Force -ErrorAction Stop }\n" +
                 "      Move-Item -LiteralPath $newSibling -Destination $target -Force -ErrorAction Stop\n" +
                 "      if (-not (Test-Path -LiteralPath $target)) { throw 'Target missing after move' }\n" +
@@ -1045,25 +1152,31 @@ namespace AntigravitySwitcher
                 "}\n" +
                 "if (Test-Path -LiteralPath $target) {\n" +
                 "  $launched = $false\n" +
+                "  $procObj = $null\n" +
                 "  try {\n" +
-                "    $p = Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru -ErrorAction Stop\n" +
-                "    if ($null -ne $p) { $launched = $true }\n" +
+                "    $procObj = Start-Process -FilePath $target -WorkingDirectory (Split-Path -Parent $target) -PassThru -ErrorAction Stop\n" +
+                "    if ($null -ne $procObj) { $launched = $true }\n" +
                 "  } catch { $launched = $false }\n" +
                 "  if ($replaced -and $launched) {\n" +
                 "    Start-Sleep -Seconds 1\n" +
-                "    if (Test-Path -LiteralPath $bak) { Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue }\n" +
+                "    try {\n" +
+                "      if ((-not ($procObj.HasExited -and $procObj.ExitCode -ne 0)) -and (Test-Path -LiteralPath $bak)) {\n" +
+                "        Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue\n" +
+                "      }\n" +
+                "    } catch {}\n" +
                 "  }\n" +
                 "}\n" +
-                "if ($tmpDir -and (Test-Path -LiteralPath $tmpDir)) { Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }\n";
-        }
-
-        public static void LaunchPortableSelfReplace(string stagedExePath, string targetExePath, string tempDir)
-        {
-            LaunchPortableSelfReplace(stagedExePath, targetExePath, tempDir, null);
+                "if ($tmpDir -and (Test-Path -LiteralPath $tmpDir)) {\n" +
+                "  if (-not (Test-HasReparsePoint $tmpDir)) {\n" +
+                "    Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue\n" +
+                "  }\n" +
+                "}\n";
         }
 
         public static void LaunchPortableSelfReplace(string stagedExePath, string targetExePath, string tempDir, string expectedSha256)
         {
+            if (!IsHex64(expectedSha256))
+                throw new InvalidOperationException("Refusing to launch portable self-replace without a valid SHA-256 hash.");
             int pid;
             using (Process self = Process.GetCurrentProcess())
             {
@@ -1072,15 +1185,17 @@ namespace AntigravitySwitcher
             string script = BuildPortableReplaceScriptFromEnv();
             string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
             string psExe = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            if (!File.Exists(psExe))
+                throw new FileNotFoundException("Windows PowerShell executable was not found.", psExe);
             var envOverrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             envOverrides["AGY_UPD_PID"] = pid.ToString(CultureInfo.InvariantCulture);
             envOverrides["AGY_UPD_STAGED"] = stagedExePath ?? "";
             envOverrides["AGY_UPD_TARGET"] = targetExePath ?? "";
             envOverrides["AGY_UPD_TMPDIR"] = tempDir ?? "";
-            envOverrides["AGY_UPD_SHA256"] = expectedSha256 ?? "";
+            envOverrides["AGY_UPD_SHA256"] = expectedSha256.Trim().ToLowerInvariant();
             // Uses CreateProcessW with a clean deduplicated Unicode env block (never crashes on https_proxy/HTTPS_PROXY duplicates)
             NativeProcess.StartDetachedWithCleanEnv(
-                File.Exists(psExe) ? psExe : "powershell.exe",
+                psExe,
                 "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " + encoded,
                 Path.GetTempPath(),
                 envOverrides
@@ -1100,7 +1215,7 @@ namespace AntigravitySwitcher
         public static void OpenTrustedUrl(string url)
         {
             string target = IsTrustedReleaseUrl(url) ? url.Trim() : ReleasesPageUrl;
-            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            using (Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })) { }
         }
 
         private static string GetString(Dictionary<string, object> dict, string key)

@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.22.0"
+  #define MyAppVersion "1.22.1"
 #endif
 
 #define MyAppName "Antigravity Switcher"
@@ -68,14 +68,35 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-plugin"; Flags: runh
 
 [Code]
 // Strictly per-user install (PrivilegesRequired=lowest), so USERPROFILE always matches the installing user.
+function InitializeSetup(): Boolean;
+var
+  AdminUninstallKey: String;
+begin
+  Result := True;
+  AdminUninstallKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8D6E4A21-3E77-4A43-B45F-2F1E8B93D104}_is1';
+  if (not WizardSilent) and RegKeyExists(HKLM, AdminUninstallKey) then
+  begin
+    MsgBox(
+      'An older per-machine (administrator) installation of Antigravity Switcher was detected.'#13#10 +
+      'This version installs per-user under your profile without requiring admin privileges.'#13#10#13#10 +
+      'After installation completes, you can remove the older copy from Windows Apps & Features if needed.',
+      mbInformation, MB_OK
+    );
+  end;
+end;
+
 function ShouldAutoUpdatePlugin(): Boolean;
 var
+  UserProf: String;
   ManifestPath: String;
 begin
   Result := False;
   if WizardIsTaskSelected('installplugin') then
     Exit;
-  ManifestPath := GetEnv('USERPROFILE') + '\.gemini\config\plugins\account-switcher\plugin.json';
+  UserProf := GetEnv('USERPROFILE');
+  if UserProf = '' then
+    Exit;
+  ManifestPath := UserProf + '\.gemini\config\plugins\account-switcher\plugin.json';
   Result := FileExists(ManifestPath);
 end;
 

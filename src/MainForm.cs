@@ -122,7 +122,6 @@ namespace AntigravitySwitcher
         private readonly Label _lblAutoUpdate;
         private readonly NotifyIcon _trayIcon;
         private ContextMenuStrip _trayMenu;
-        private Font _trayBoldFont;
         private readonly Timer _statusTimer;
 
         private string _lastCardsSignature = "";
@@ -131,6 +130,9 @@ namespace AntigravitySwitcher
         private volatile bool _isSyncAllRunning;
         private volatile bool _isSwitchRunning;
         private volatile bool _isCheckingUpdate;
+        private bool _isUpdateDialogOpen;
+        private bool _pendingAppearanceApply;
+        private bool _pendingTrayMenuRebuild;
         private bool _suppressTrayToggleEvent;
         private bool _suppressAutoUpdateToggleEvent;
         private bool _startupUpdateChecked;
@@ -663,6 +665,12 @@ namespace AntigravitySwitcher
                 {
                     if (IsDisposed || Disposing) return;
                     if (!string.Equals(Theme.NormalizeMode(_config.ThemeMode), "system", StringComparison.Ordinal)) return;
+                    if (Application.OpenForms.Count > 1)
+                    {
+                        _pendingAppearanceApply = true;
+                        return;
+                    }
+                    _pendingAppearanceApply = false;
                     Theme.ApplyMode("system");
                     ApplyThemeAndLanguage();
                 }));
@@ -673,7 +681,17 @@ namespace AntigravitySwitcher
         private bool ReloadConfigIfChangedOnDisk(bool applyUiIfAppearanceChanged)
         {
             DateTime writeUtc = _store.GetConfigWriteTimeUtc();
-            if (writeUtc == DateTime.MinValue || writeUtc == _lastConfigWriteUtc) return false;
+            if (writeUtc == DateTime.MinValue || writeUtc == _lastConfigWriteUtc)
+            {
+                if (applyUiIfAppearanceChanged && _pendingAppearanceApply && Application.OpenForms.Count <= 1)
+                {
+                    _pendingAppearanceApply = false;
+                    I18n.SetLanguage(_config.Language);
+                    Theme.ApplyMode(_config.ThemeMode);
+                    ApplyThemeAndLanguage();
+                }
+                return false;
+            }
 
             SwitcherConfig latest = _store.TryReloadExisting();
             if (latest == null) return false;
@@ -702,8 +720,13 @@ namespace AntigravitySwitcher
             }
 
             bool modalOpen = Application.OpenForms.Count > 1;
-            if (applyUiIfAppearanceChanged && (langChanged || themeChanged) && !modalOpen)
+            if (langChanged || themeChanged)
             {
+                _pendingAppearanceApply = true;
+            }
+            if (applyUiIfAppearanceChanged && _pendingAppearanceApply && !modalOpen)
+            {
+                _pendingAppearanceApply = false;
                 I18n.SetLanguage(_config.Language);
                 Theme.ApplyMode(_config.ThemeMode);
                 ApplyThemeAndLanguage();
@@ -952,10 +975,14 @@ namespace AntigravitySwitcher
                 _kpiActive.BackColor = Theme.BgWindow;
                 _kpiQuota.BackColor = Theme.BgWindow;
 
-                ContextMenuStrip oldTrayMenu = _trayMenu;
-                _trayMenu = Theme.CreateDarkMenu();
-                _trayIcon.ContextMenuStrip = _trayMenu;
-                if (oldTrayMenu != null) oldTrayMenu.Dispose();
+                if (_trayMenu == null || !_trayMenu.Visible)
+                {
+                    RecreateTrayMenu();
+                }
+                else
+                {
+                    _pendingTrayMenuRebuild = true;
+                }
 
                 LayoutSectionBar();
                 LayoutKpiCards();
@@ -1034,17 +1061,26 @@ namespace AntigravitySwitcher
         private void OpenUpdateDialog()
         {
             if (_availableUpdate == null || !_availableUpdate.IsUpdateAvailable) return;
-            using (var dlg = new UpdateDialog(
-                _availableUpdate,
-                () => !_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing(),
-                () =>
-                {
-                    _allowExit = true;
-                    _trayIcon.Visible = false;
-                    Application.Exit();
-                }))
+            if (_isUpdateDialogOpen || Application.OpenForms.Count > 1) return;
+            _isUpdateDialogOpen = true;
+            try
             {
-                dlg.ShowDialog(Visible ? (IWin32Window)this : null);
+                using (var dlg = new UpdateDialog(
+                    _availableUpdate,
+                    () => !_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing(),
+                    () =>
+                    {
+                        _allowExit = true;
+                        _trayIcon.Visible = false;
+                        Application.Exit();
+                    }))
+                {
+                    dlg.ShowDialog(Visible ? (IWin32Window)this : null);
+                }
+            }
+            finally
+            {
+                _isUpdateDialogOpen = false;
             }
         }
 
@@ -1083,6 +1119,7 @@ namespace AntigravitySwitcher
                             BeginInvoke(new Action(() =>
                             {
                                 _isCheckingUpdate = false;
+                                if (IsDisposed || Disposing) return;
                                 if (info != null && info.IsUpdateAvailable)
                                 {
                                     _availableUpdate = info;
@@ -1345,7 +1382,7 @@ namespace AntigravitySwitcher
                     if (Directory.Exists(dir))
                     {
                         string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-                        Process.Start(File.Exists(explorerExe) ? explorerExe : "explorer.exe", "\"" + dir + "\"");
+                        using (Process.Start(File.Exists(explorerExe) ? explorerExe : "explorer.exe", "\"" + dir + "\"")) { }
                     }
                 }
                 catch { }
@@ -1364,8 +1401,39 @@ namespace AntigravitySwitcher
             menu.Show(screenPt, I18n.IsRtl ? ToolStripDropDownDirection.BelowRight : ToolStripDropDownDirection.BelowLeft);
         }
 
+        private void RecreateTrayMenu()
+        {
+            ContextMenuStrip oldTrayMenu = _trayMenu;
+            _trayMenu = Theme.CreateDarkMenu();
+            _trayMenu.Closed += (ms, me) =>
+            {
+                if (_pendingTrayMenuRebuild && !IsDisposed && IsHandleCreated)
+                {
+                    try
+                    {
+                        BeginInvoke(new Action(() =>
+                        {
+                            if (IsDisposed || Disposing || (_trayMenu != null && _trayMenu.Visible)) return;
+                            RecreateTrayMenu();
+                            RebuildTrayMenu();
+                        }));
+                    }
+                    catch { }
+                }
+            };
+            _trayIcon.ContextMenuStrip = _trayMenu;
+            if (oldTrayMenu != null) oldTrayMenu.Dispose();
+        }
+
         private void RebuildTrayMenu()
         {
+            if (_trayMenu == null) return;
+            if (_trayMenu.Visible)
+            {
+                _pendingTrayMenuRebuild = true;
+                return;
+            }
+            _pendingTrayMenuRebuild = false;
             _trayMenu.ShowImageMargin = false;
             while (_trayMenu.Items.Count > 0)
             {
@@ -1374,13 +1442,8 @@ namespace AntigravitySwitcher
                 oldItem.Dispose();
             }
 
-            if (_trayBoldFont == null)
-            {
-                _trayBoldFont = Theme.GetCachedFont(9f, FontStyle.Bold);
-            }
-
             var openItem = new ToolStripMenuItem(I18n.T("بازکردن Antigravity Switcher", "Open Antigravity Switcher"));
-            openItem.Font = _trayBoldFont;
+            openItem.Font = Theme.GetCachedFont(9f, FontStyle.Bold);
             openItem.Click += (s, e) => RestoreFromTray();
             _trayMenu.Items.Add(openItem);
             _trayMenu.Items.Add(new ToolStripSeparator());
@@ -1393,7 +1456,8 @@ namespace AntigravitySwitcher
                 string label = !string.IsNullOrWhiteSpace(p.AccountEmail) && _config.PrivacyMode
                     ? Theme.MaskEmail(p.AccountEmail)
                     : p.DisplayName;
-                var item = new ToolStripMenuItem((isActive ? "● " : "") + label);
+                string safeMenuLabel = (label ?? "").Replace("&", "&&");
+                var item = new ToolStripMenuItem((isActive ? "● " : "") + safeMenuLabel);
                 if (isActive) item.ForeColor = Theme.AccentGreen;
                 item.Click += (s, e) => SwitchToProfileAsync(capture.Id, true);
                 _trayMenu.Items.Add(item);
@@ -1417,15 +1481,21 @@ namespace AntigravitySwitcher
 
         private bool ConfirmExitIfBusy()
         {
-            if (!_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing()) return true;
+            if (!_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing() && !_isUpdateDialogOpen) return true;
             IWin32Window dlgOwner = Visible ? (IWin32Window)this : null;
+            string body = _isUpdateDialogOpen && !_isSwitchRunning && !_isSyncAllRunning && !HasAnySyncing()
+                ? I18n.T(
+                    "پنجرهٔ بررسی/نصب آپدیت هم‌اکنون باز است. خروج فوری ممکن است دانلود یا نصب را متوقف کند.\n\nآیا مطمئن هستید که می‌خواهید خارج شوید؟",
+                    "The update dialog is currently open. Exiting now may interrupt an active download or install.\n\nExit anyway?"
+                )
+                : I18n.T(
+                    "یک عملیات سوییچ اکانت یا همگام‌سازی سهمیه هم‌اکنون در حال اجرا است (یا پنجرهٔ آپدیت باز است). خروج فوری ممکن است عملیات را نیمه‌تمام بگذارد.\n\nآیا مطمئن هستید که می‌خواهید خارج شوید؟",
+                    "An account switch or quota sync is currently running (or the update dialog is open). Exiting now may interrupt the operation.\n\nExit anyway?"
+                );
             return ModernDialog.ShowConfirm(
                 dlgOwner,
                 I18n.T("عملیات در حال انجام", "Operation in Progress"),
-                I18n.T(
-                    "یک عملیات سوییچ اکانت یا همگام‌سازی سهمیه هم‌اکنون در حال اجرا است. خروج فوری ممکن است عملیات را نیمه‌تمام بگذارد.\n\nآیا مطمئن هستید که می‌خواهید خارج شوید؟",
-                    "An account switch or quota sync is currently running. Exiting now may interrupt the operation.\n\nExit anyway?"
-                ),
+                body,
                 ModernDialogKind.Warning,
                 I18n.T("خروج", "Exit Anyway"),
                 I18n.T("صبر کن", "Wait"),
@@ -1624,6 +1694,7 @@ namespace AntigravitySwitcher
                             {
                                 Invoke(new Action(() =>
                                 {
+                                    if (IsDisposed || Disposing) return;
                                     IWin32Window dlgOwner = Visible ? (IWin32Window)this : null;
                                     result = ModernDialog.ShowConfirm(dlgOwner, title, message, kind, okText, cancelText, danger);
                                 }));
@@ -1649,8 +1720,10 @@ namespace AntigravitySwitcher
                             BeginInvoke(new Action(() =>
                             {
                                 _isSwitchRunning = false;
+                                if (IsDisposed || Disposing) return;
                                 UpdateSyncButtonEnabled();
                                 ReloadConfigIfChangedOnDisk(false);
+                                RefreshProfilesUi(true);
                                 if (!ok && !string.IsNullOrEmpty(error))
                                 {
                                     if (fromTray)
@@ -1662,7 +1735,6 @@ namespace AntigravitySwitcher
                                         ModernDialog.ShowInfo(Visible ? (IWin32Window)this : null, Text, error, ModernDialogKind.Warning);
                                     }
                                 }
-                                RefreshProfilesUi(true);
                             }));
                         }
                         catch
@@ -1722,6 +1794,7 @@ namespace AntigravitySwitcher
                             BeginInvoke(new Action(() =>
                             {
                                 RemoveSyncingId(targetId);
+                                if (IsDisposed || Disposing) return;
                                 UpdateSyncButtonEnabled();
                                 UpdateCardsSyncAvailability();
                                 if (snap != null)
@@ -1759,15 +1832,13 @@ namespace AntigravitySwitcher
             ReloadConfigIfChangedOnDisk(false);
 
             string activeIdSnapshot = _config.ActiveProfileId;
-            bool privacySnapshot = _config.PrivacyMode;
-            var targets = new List<KeyValuePair<string, string>>();
+            var targets = new List<string>();
             foreach (ProfileItem p in _config.Profiles)
             {
-                if (p == null) continue;
-                string safeName = privacySnapshot && !string.IsNullOrWhiteSpace(p.AccountEmail)
-                    ? Theme.MaskEmail(p.AccountEmail)
-                    : p.DisplayName;
-                targets.Add(new KeyValuePair<string, string>(p.Id, safeName));
+                if (p != null && !string.IsNullOrWhiteSpace(p.Id))
+                {
+                    targets.Add(p.Id);
+                }
             }
             if (targets.Count == 0) return;
 
@@ -1780,19 +1851,18 @@ namespace AntigravitySwitcher
             {
                 int okCount = 0;
                 int skipCount = 0;
-                var failedNotes = new List<string>();
+                var failedEntries = new List<KeyValuePair<string, string>>();
                 try
                 {
-                    foreach (KeyValuePair<string, string> entry in targets)
+                    foreach (string targetId in targets)
                     {
-                        string targetId = entry.Key;
-                        string targetDisplay = entry.Value;
                         if (IsDisposed || !IsHandleCreated) return;
                         AddSyncingId(targetId);
                         try
                         {
                             BeginInvoke(new Action(() =>
                             {
+                                if (IsDisposed || Disposing) return;
                                 SetCardSyncingState(targetId, true);
                                 UpdateSectionHint();
                                 UpdateCardsSyncAvailability();
@@ -1828,7 +1898,7 @@ namespace AntigravitySwitcher
                             skipCount++;
                             if (!string.IsNullOrEmpty(err))
                             {
-                                failedNotes.Add(targetDisplay + ": " + err);
+                                failedEntries.Add(new KeyValuePair<string, string>(targetId, err));
                             }
                         }
 
@@ -1839,6 +1909,7 @@ namespace AntigravitySwitcher
                                 BeginInvoke(new Action(() =>
                                 {
                                     RemoveSyncingId(targetId);
+                                    if (IsDisposed || Disposing) return;
                                     UpdateCardsSyncAvailability();
                                     if (succeeded)
                                     {
@@ -1861,7 +1932,7 @@ namespace AntigravitySwitcher
                 catch (Exception ex)
                 {
                     skipCount++;
-                    failedNotes.Add(ex.Message);
+                    failedEntries.Add(new KeyValuePair<string, string>("", ex.Message));
                 }
                 finally
                 {
@@ -1872,6 +1943,7 @@ namespace AntigravitySwitcher
                             BeginInvoke(new Action(() =>
                             {
                                 _isSyncAllRunning = false;
+                                if (IsDisposed || Disposing) return;
                                 UpdateSyncButtonEnabled();
                                 UpdateCardsSyncAvailability();
                                 _btnSync.Text = I18n.T("همگام‌سازی همه", "Sync All");
@@ -1881,9 +1953,25 @@ namespace AntigravitySwitcher
                                     okCount + " از " + targets.Count + " اکانت با موفقیت به‌روزرسانی شدند.",
                                     "Updated " + okCount + " of " + targets.Count + " accounts."
                                 );
-                                if (skipCount > 0 && failedNotes.Count > 0)
+                                if (skipCount > 0 && failedEntries.Count > 0)
                                 {
-                                    summary += "\n\n" + string.Join("\n", failedNotes.ToArray());
+                                    var lines = new List<string>();
+                                    foreach (KeyValuePair<string, string> fe in failedEntries)
+                                    {
+                                        if (string.IsNullOrEmpty(fe.Key))
+                                        {
+                                            lines.Add(fe.Value);
+                                            continue;
+                                        }
+                                        ProfileItem fp = _store.FindById(_config, fe.Key);
+                                        string safeName = fp == null
+                                            ? fe.Key
+                                            : (_config.PrivacyMode && !string.IsNullOrWhiteSpace(fp.AccountEmail)
+                                                ? Theme.MaskEmail(fp.AccountEmail)
+                                                : fp.DisplayName);
+                                        lines.Add(safeName + ": " + fe.Value);
+                                    }
+                                    summary += "\n\n" + string.Join("\n", lines.ToArray());
                                 }
                                 ModernDialog.ShowInfo(
                                     Visible ? (IWin32Window)this : null,
@@ -2004,7 +2092,7 @@ namespace AntigravitySwitcher
                     if (Directory.Exists(dir))
                     {
                         string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-                        Process.Start(File.Exists(explorerExe) ? explorerExe : "explorer.exe", "\"" + dir + "\"");
+                        using (Process.Start(File.Exists(explorerExe) ? explorerExe : "explorer.exe", "\"" + dir + "\"")) { }
                     }
                 }
                 catch { }
@@ -2093,7 +2181,7 @@ namespace AntigravitySwitcher
             {
                 _store.EnsureDirectories();
                 string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-                Process.Start(File.Exists(explorerExe) ? explorerExe : "explorer.exe", "\"" + _store.RootDir + "\"");
+                using (Process.Start(File.Exists(explorerExe) ? explorerExe : "explorer.exe", "\"" + _store.RootDir + "\"")) { }
             }
             catch (Exception ex)
             {
@@ -2120,6 +2208,7 @@ namespace AntigravitySwitcher
 
         private void RestoreFromTray()
         {
+            if (IsDisposed || Disposing) return;
             ShowInTaskbar = true;
             Show();
             WindowState = FormWindowState.Normal;
@@ -2183,10 +2272,6 @@ namespace AntigravitySwitcher
                 if (_trayMenu != null)
                 {
                     try { _trayMenu.Dispose(); } catch { }
-                }
-                if (_trayBoldFont != null)
-                {
-                    try { _trayBoldFont.Dispose(); } catch { }
                 }
                 if (_logoBox != null && _logoBox.Image != null)
                 {

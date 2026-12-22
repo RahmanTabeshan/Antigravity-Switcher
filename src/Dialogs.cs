@@ -134,7 +134,8 @@ namespace AntigravitySwitcher
                 Font = Theme.GetCachedMonoFont(11f, FontStyle.Bold),
                 ForeColor = Theme.TextPrimary,
                 TextAlign = ContentAlignment.MiddleLeft,
-                AutoEllipsis = true
+                AutoEllipsis = true,
+                UseMnemonic = false
             };
 
             var lblHint = new Label
@@ -303,7 +304,8 @@ namespace AntigravitySwitcher
                 Size = new Size(476, 26),
                 Font = Theme.GetCachedMonoFont(11.5f, FontStyle.Bold),
                 ForeColor = Theme.TextPrimary,
-                AutoEllipsis = true
+                AutoEllipsis = true,
+                UseMnemonic = false
             };
 
             string syncedText = (profile.Quota != null && !string.IsNullOrWhiteSpace(profile.Quota.UpdatedAt))
@@ -463,9 +465,9 @@ namespace AntigravitySwitcher
             using (Font fPct = Theme.CreateMonoFont(8.8f, FontStyle.Bold))
             {
                 TextRenderer.DrawText(g, _group.Name, fTitle, new Rectangle(14, 10, Width - 28, 20),
-                    Theme.TextPrimary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    Theme.TextPrimary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 TextRenderer.DrawText(g, _group.Description, fDesc, new Rectangle(14, 29, Width - 28, 16),
-                    Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
                 int y = 52;
                 bool rtl = I18n.IsRtl;
@@ -499,8 +501,8 @@ namespace AntigravitySwitcher
                             Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                         TextRenderer.DrawText(g, resetText, fLabel, new Rectangle(174, y, Math.Max(40, Width - 240), 18),
                             Theme.TextMuted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                        TextRenderer.DrawText(g, pct + "%", fPct, new Rectangle(Width - 62, y, 48, 18),
-                            fillColor, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                        TextRenderer.DrawText(g, pctText, fPct, new Rectangle(Width - 62, y, 48, 18),
+                            fillColor, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                     }
 
                     var track = new RectangleF(14, y + 22, Width - 28, 8);
@@ -537,7 +539,7 @@ namespace AntigravitySwitcher
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer, true);
             Font = Theme.GetCachedMonoFont(8.2f, FontStyle.Regular);
-            Size sz = TextRenderer.MeasureText(text, Font);
+            Size sz = TextRenderer.MeasureText(text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix);
             Size = new Size(sz.Width + 18, 26);
             Margin = new Padding(0, 0, 6, 6);
             BackColor = Theme.BgWindow;
@@ -557,7 +559,7 @@ namespace AntigravitySwitcher
             }
 
             TextRenderer.DrawText(g, Text, Font, ClientRectangle, Theme.TextSecondary,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         }
     }
 
@@ -700,10 +702,15 @@ namespace AntigravitySwitcher
             Rectangle headingRect = new Rectangle(textX, 20, msgAreaWidth, 24);
             Rectangle bodyRect = new Rectangle(textX, 50, msgAreaWidth, msgHeight);
 
+            bodyPanel.Scroll += (s, e) => bodyPanel.Invalidate();
+            bodyPanel.MouseWheel += (s, e) => bodyPanel.Invalidate();
             bodyPanel.Paint += (s, e) =>
             {
                 Graphics g = e.Graphics;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                int scrollY = bodyPanel.AutoScrollPosition.Y;
+                Rectangle scrolledHeading = new Rectangle(headingRect.X, headingRect.Y + scrollY, headingRect.Width, headingRect.Height);
+                Rectangle scrolledBody = new Rectangle(bodyRect.X, bodyRect.Y + scrollY, bodyRect.Width, bodyRect.Height);
 
                 TextFormatFlags hFlags = (rtl ? (TextFormatFlags.Right | TextFormatFlags.RightToLeft) : TextFormatFlags.Left) |
                                          TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
@@ -713,8 +720,8 @@ namespace AntigravitySwitcher
                 using (Font headingFont = Theme.CreateFont(10.5f, FontStyle.Bold))
                 using (Font bodyFont = Theme.CreateFont(9.2f, FontStyle.Regular))
                 {
-                    TextRenderer.DrawText(g, headingText, headingFont, headingRect, Theme.TextPrimary, hFlags);
-                    TextRenderer.DrawText(g, bodyText, bodyFont, bodyRect, Theme.TextSecondary, bFlags);
+                    TextRenderer.DrawText(g, headingText, headingFont, scrolledHeading, Theme.TextPrimary, hFlags);
+                    TextRenderer.DrawText(g, bodyText, bodyFont, scrolledBody, Theme.TextSecondary, bFlags);
                 }
             };
 
@@ -840,9 +847,16 @@ namespace AntigravitySwitcher
                     dlg.TopMost = true;
                     using (Icon appIcon = Theme.LoadAppIcon())
                     {
-                        dlg.Icon = appIcon;
-                        dlg.Shown += (s, e) => BringToFrontForce(dlg);
-                        dlg.ShowDialog();
+                        try
+                        {
+                            dlg.Icon = appIcon;
+                            dlg.Shown += (s, e) => BringToFrontForce(dlg);
+                            dlg.ShowDialog();
+                        }
+                        finally
+                        {
+                            dlg.Icon = null;
+                        }
                     }
                 }
             }
@@ -872,9 +886,16 @@ namespace AntigravitySwitcher
                     dlg.TopMost = true;
                     using (Icon appIcon = Theme.LoadAppIcon())
                     {
-                        dlg.Icon = appIcon;
-                        dlg.Shown += (s, e) => BringToFrontForce(dlg);
-                        res = dlg.ShowDialog();
+                        try
+                        {
+                            dlg.Icon = appIcon;
+                            dlg.Shown += (s, e) => BringToFrontForce(dlg);
+                            res = dlg.ShowDialog();
+                        }
+                        finally
+                        {
+                            dlg.Icon = null;
+                        }
                     }
                 }
                 return res == DialogResult.Yes;
@@ -921,6 +942,8 @@ namespace AntigravitySwitcher
         private int _progressPct;
         private readonly object _tempDirLock = new object();
         private string _tempDir;
+        private volatile bool _closing;
+        private Icon _ownedIcon;
 
         public UpdateDialog(UpdateInfo info, Func<bool> canStartInstall, Action requestExitForUpdate)
         {
@@ -954,7 +977,12 @@ namespace AntigravitySwitcher
                 {
                     StartPosition = FormStartPosition.CenterScreen;
                     ShowInTaskbar = true;
-                    try { Icon = Theme.LoadAppIcon(); } catch { }
+                    try
+                    {
+                        _ownedIcon = Theme.LoadAppIcon();
+                        Icon = _ownedIcon;
+                    }
+                    catch { }
                     CenterToScreen();
                 }
                 Theme.ApplyDarkTitleBar(this);
@@ -1423,16 +1451,16 @@ namespace AntigravitySwitcher
                 }
                 finally
                 {
-                    if (!IsDisposed && IsHandleCreated)
+                    if (!IsDisposed && IsHandleCreated && !_closing)
                     {
                         try
                         {
                             BeginInvoke(new Action(() =>
                             {
                                 _isDownloading = false;
-                                if (IsDisposed || Disposing)
+                                if (IsDisposed || Disposing || _closing)
                                 {
-                                    CleanupTempDir();
+                                    CleanupTempDirAsync();
                                     return;
                                 }
                                 if (readyToLaunch && !_cancelRequested && !string.IsNullOrEmpty(stagedExe))
@@ -1440,7 +1468,7 @@ namespace AntigravitySwitcher
                                     // Final safety check before closing and launching updater
                                     if (_canStartInstall != null && !_canStartInstall())
                                     {
-                                        CleanupTempDir();
+                                        CleanupTempDirAsync();
                                         ResetUiAfterFailure(I18n.T(
                                             "یک عملیات سوییچ یا همگام‌سازی تازه شروع شد. لطفاً پس از اتمام آن دوباره تلاش کنید.",
                                             "A switch or sync operation just started. Please retry installing the update after it finishes."
@@ -1471,13 +1499,13 @@ namespace AntigravitySwitcher
                                     catch (Exception launchEx)
                                     {
                                         _launchingUpdate = false;
-                                        CleanupTempDir();
+                                        CleanupTempDirAsync();
                                         ResetUiAfterFailure(I18n.T("اجرای نصاب ناموفق بود: ", "Failed to launch updater: ") + launchEx.Message);
                                     }
                                 }
                                 else
                                 {
-                                    CleanupTempDir();
+                                    CleanupTempDirAsync();
                                     ResetUiAfterFailure(err ?? (_cancelRequested
                                         ? I18n.T("دانلود لغو شد.", "Download cancelled.")
                                         : I18n.T("آپدیت ناموفق بود.", "Update failed.")));
@@ -1508,7 +1536,7 @@ namespace AntigravitySwitcher
             _lblStatus.Text = message;
         }
 
-        private void CleanupTempDir()
+        private void CleanupTempDirAsync()
         {
             string dir;
             lock (_tempDirLock)
@@ -1517,11 +1545,29 @@ namespace AntigravitySwitcher
                 _tempDir = null;
             }
             if (string.IsNullOrEmpty(dir)) return;
+            System.Threading.ThreadPool.QueueUserWorkItem(_ => DeleteStagingDirSafe(dir));
+        }
+
+        private void CleanupTempDir()
+        {
+            string dir;
+            lock (_tempDirLock)
+            {
+                dir = _tempDir;
+                _tempDir = null;
+            }
+            DeleteStagingDirSafe(dir);
+        }
+
+        private static void DeleteStagingDirSafe(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return;
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 try
                 {
                     if (!Directory.Exists(dir)) return;
+                    if (ProfileStore.ContainsReparsePointInAncestors(dir) || ProfileStore.ContainsReparsePoint(dir)) return;
                     Directory.Delete(dir, true);
                     return;
                 }
@@ -1534,12 +1580,24 @@ namespace AntigravitySwitcher
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            lock (_tempDirLock) { _closing = true; }
             if (_isDownloading && !_launchingUpdate)
             {
                 _cancelRequested = true;
                 UpdateChecker.AbortActiveDownload();
             }
             base.OnFormClosing(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _ownedIcon != null)
+            {
+                try { Icon = null; } catch { }
+                try { _ownedIcon.Dispose(); } catch { }
+                _ownedIcon = null;
+            }
+            base.Dispose(disposing);
         }
 
         private void OpenUrlSafe(string url)

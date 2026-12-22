@@ -19,6 +19,7 @@ namespace AntigravitySwitcher
     {
         public int AntigravityCount { get; set; }
         public int LanguageServerCount { get; set; }
+        public bool EnumerationFailed { get; set; }
         public List<int> AntigravityPids { get; set; }
         public List<int> LanguageServerPids { get; set; }
         public List<TrackedProcess> AntigravityProcesses { get; set; }
@@ -61,8 +62,63 @@ namespace AntigravitySwitcher
     {
         private static readonly int CurrentPid = GetCurrentPidSafe();
 
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        private const uint PROCESS_TERMINATE = 0x0001;
+        private const uint FILE_NAME_NORMALIZED = 0x0;
+        private const uint VOLUME_NAME_DOS = 0x0;
+        private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+        private const uint FILE_SHARE_READ_WRITE_DELETE = 0x07;
+        private const uint OPEN_EXISTING = 3;
+        private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WIN32_FILETIME
+        {
+            public uint dwLowDateTime;
+            public uint dwHighDateTime;
+
+            public long ToFileTimeUtc()
+            {
+                return (((long)dwHighDateTime) << 32) | ((long)dwLowDateTime & 0xFFFFFFFFL);
+            }
+        }
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern uint GetLongPathNameW(string lpszShortPath, [Out] StringBuilder lpszLongPath, uint cchBuffer);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateFileW(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(
+            IntPtr hFile,
+            [Out] StringBuilder lpszFilePath,
+            uint cchFilePath,
+            uint dwFlags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessTimes(
+            IntPtr hProcess,
+            out WIN32_FILETIME lpCreationTime,
+            out WIN32_FILETIME lpExitTime,
+            out WIN32_FILETIME lpKernelTime,
+            out WIN32_FILETIME lpUserTime);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
 
         private static int GetCurrentPidSafe()
         {
@@ -108,7 +164,7 @@ namespace AntigravitySwitcher
                 }
                 catch (UnauthorizedAccessException)
                 {
-                    if (sw.ElapsedMilliseconds >= timeoutMs)
+                    if (Directory.Exists(lockPath) || sw.ElapsedMilliseconds >= Math.Min(timeoutMs, 1000))
                     {
                         return null;
                     }
@@ -119,8 +175,13 @@ namespace AntigravitySwitcher
 
         public static RunningStatus CheckRunning(string knownAntigravityExePath)
         {
+            return CheckRunning(knownAntigravityExePath, ProfileStore.GetDefaultRootDir());
+        }
+
+        internal static RunningStatus CheckRunning(string knownAntigravityExePath, string registryRootDir)
+        {
             var status = new RunningStatus();
-            HashSet<int> tempLsPids = LanguageServerQuota.LoadTempPids(ProfileStore.GetDefaultRootDir());
+            HashSet<int> tempLsPids = LanguageServerQuota.LoadTempPids(registryRootDir);
             string expectedInstallDir = "";
             if (!string.IsNullOrWhiteSpace(knownAntigravityExePath))
             {
@@ -134,13 +195,21 @@ namespace AntigravitySwitcher
                 }
             }
 
-            Process[] all;
-            try
+            Process[] all = null;
+            for (int attempt = 0; attempt < 2 && all == null; attempt++)
             {
-                all = Process.GetProcesses();
+                try
+                {
+                    all = Process.GetProcesses();
+                }
+                catch
+                {
+                    if (attempt == 0) Thread.Sleep(100);
+                }
             }
-            catch
+            if (all == null)
             {
+                status.EnumerationFailed = true;
                 return status;
             }
 
@@ -182,7 +251,8 @@ namespace AntigravitySwitcher
                             {
                                 belongsToAntigravity = true;
                             }
-                            else if (path.IndexOf("\\antigravity\\resources\\", StringComparison.OrdinalIgnoreCase) >= 0)
+                            else if (string.IsNullOrEmpty(expectedInstallDir) &&
+                                     path.IndexOf("\\antigravity\\resources\\bin\\language_server", StringComparison.OrdinalIgnoreCase) >= 0)
                             {
                                 belongsToAntigravity = true;
                             }
@@ -240,17 +310,14 @@ namespace AntigravitySwitcher
 
         private static bool MatchesTrackedProcess(Process p, TrackedProcess expected)
         {
-            if (p == null || expected == null) return false;
+            if (p == null || expected == null || expected.StartTicksUtc <= 0) return false;
             try
             {
                 if (!string.Equals(p.ProcessName, expected.ProcessName, StringComparison.OrdinalIgnoreCase))
                     return false;
-                if (expected.StartTicksUtc > 0)
-                {
-                    long actual = TryGetStartTicksUtc(p);
-                    if (actual <= 0 || Math.Abs(actual - expected.StartTicksUtc) > TimeSpan.TicksPerSecond * 2)
-                        return false;
-                }
+                long actual = TryGetStartTicksUtc(p);
+                if (actual <= 0 || Math.Abs(actual - expected.StartTicksUtc) > TimeSpan.TicksPerMillisecond * 50)
+                    return false;
                 return true;
             }
             catch
@@ -261,8 +328,24 @@ namespace AntigravitySwitcher
 
         public static bool CloseAntigravityGracefully(string knownAntigravityExePath, int waitMs, bool allowForceKill, out string errorMessage)
         {
+            bool enumerationFailed;
+            return CloseAntigravityGracefully(knownAntigravityExePath, waitMs, allowForceKill, out errorMessage, out enumerationFailed);
+        }
+
+        public static bool CloseAntigravityGracefully(string knownAntigravityExePath, int waitMs, bool allowForceKill, out string errorMessage, out bool enumerationFailed)
+        {
             errorMessage = null;
+            enumerationFailed = false;
             RunningStatus initial = CheckRunning(knownAntigravityExePath);
+            if (initial.EnumerationFailed)
+            {
+                enumerationFailed = true;
+                errorMessage = I18n.T(
+                    "امکان بررسی پردازه‌های در حال اجرا وجود نداشت. لطفاً وضعیت Antigravity را بررسی و دوباره تلاش کنید.",
+                    "Could not inspect running processes. Please check Antigravity and try again."
+                );
+                return false;
+            }
             if (!initial.IsRunning) return true;
 
             // Step 1: Request graceful close on main windows (verify PID identity against reuse)
@@ -285,15 +368,22 @@ namespace AntigravitySwitcher
                 }
             }
 
+            bool lastGracefulPollEnumFailed = false;
             if (signaled > 0 || !allowForceKill)
             {
                 int effectiveWait = signaled > 0 ? waitMs : Math.Min(waitMs, 1500);
                 Stopwatch sw = Stopwatch.StartNew();
                 while (sw.ElapsedMilliseconds < effectiveWait)
                 {
-                    if (!CheckRunning(knownAntigravityExePath).IsRunning)
+                    RunningStatus poll = CheckRunning(knownAntigravityExePath);
+                    if (poll.EnumerationFailed)
                     {
-                        return true;
+                        lastGracefulPollEnumFailed = true;
+                    }
+                    else
+                    {
+                        lastGracefulPollEnumFailed = false;
+                        if (!poll.IsRunning) return true;
                     }
                     Thread.Sleep(250);
                 }
@@ -301,15 +391,30 @@ namespace AntigravitySwitcher
 
             if (!allowForceKill)
             {
-                errorMessage = I18n.T(
-                    "برنامهٔ Antigravity هنوز در حال اجرا است. لطفاً آن را به‌صورت کامل ببندید و دوباره تلاش کنید.",
-                    "Antigravity is still running. Please close it completely and try again."
-                );
+                enumerationFailed = lastGracefulPollEnumFailed;
+                errorMessage = lastGracefulPollEnumFailed
+                    ? I18n.T(
+                        "امکان بررسی پردازه‌های در حال اجرا وجود نداشت. لطفاً وضعیت Antigravity را بررسی و دوباره تلاش کنید.",
+                        "Could not inspect running processes. Please check Antigravity and try again."
+                    )
+                    : I18n.T(
+                        "برنامهٔ Antigravity هنوز در حال اجرا است. لطفاً آن را به‌صورت کامل ببندید و دوباره تلاش کنید.",
+                        "Antigravity is still running. Please close it completely and try again."
+                    );
                 return false;
             }
 
             // Step 2: Signal Kill on remaining verified Antigravity & language_server processes, then wait in parallel
             RunningStatus remaining = CheckRunning(knownAntigravityExePath);
+            if (remaining.EnumerationFailed)
+            {
+                enumerationFailed = true;
+                errorMessage = I18n.T(
+                    "امکان بررسی پردازه‌های در حال اجرا وجود نداشت. لطفاً وضعیت Antigravity را بررسی و دوباره تلاش کنید.",
+                    "Could not inspect running processes. Please check Antigravity and try again."
+                );
+                return false;
+            }
             foreach (TrackedProcess tp in remaining.AntigravityProcesses)
             {
                 TryKill(tp);
@@ -319,42 +424,95 @@ namespace AntigravitySwitcher
                 TryKill(tp);
             }
 
+            bool lastKillPollEnumFailed = false;
             Stopwatch killSw = Stopwatch.StartNew();
             while (killSw.ElapsedMilliseconds < 4000)
             {
-                if (!CheckRunning(knownAntigravityExePath).IsRunning)
+                RunningStatus poll = CheckRunning(knownAntigravityExePath);
+                if (poll.EnumerationFailed)
                 {
-                    return true;
+                    lastKillPollEnumFailed = true;
+                }
+                else
+                {
+                    lastKillPollEnumFailed = false;
+                    if (!poll.IsRunning) return true;
                 }
                 Thread.Sleep(200);
             }
 
-            errorMessage = I18n.T(
-                "بعضی از پردازه‌های Antigravity بسته نشدند. لطفاً از Task Manager بررسی کنید.",
-                "Some Antigravity processes did not exit. Please check Task Manager."
-            );
+            enumerationFailed = lastKillPollEnumFailed;
+            errorMessage = lastKillPollEnumFailed
+                ? I18n.T(
+                    "امکان بررسی پردازه‌های در حال اجرا وجود نداشت. لطفاً وضعیت Antigravity را بررسی و دوباره تلاش کنید.",
+                    "Could not inspect running processes. Please check Antigravity and try again."
+                )
+                : I18n.T(
+                    "بعضی از پردازه‌های Antigravity بسته نشدند. لطفاً از Task Manager بررسی کنید.",
+                    "Some Antigravity processes did not exit. Please check Task Manager."
+                );
             return false;
         }
 
         private static void TryKill(TrackedProcess tp)
         {
-            if (tp == null) return;
+            if (tp == null || tp.Pid <= 0 || tp.StartTicksUtc <= 0) return;
+            IntPtr hProc = IntPtr.Zero;
             try
             {
-                using (Process p = Process.GetProcessById(tp.Pid))
-                {
-                    if (!MatchesTrackedProcess(p, tp)) return;
-                    p.Kill();
-                }
+                // Pin a single kernel handle across start-time check and TerminateProcess (no PID reuse window)
+                hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, (uint)tp.Pid);
+                if (hProc == IntPtr.Zero) return;
+                WIN32_FILETIME created, exited, kernel, user;
+                if (!GetProcessTimes(hProc, out created, out exited, out kernel, out user)) return;
+                long actualTicks = DateTime.FromFileTimeUtc(created.ToFileTimeUtc()).Ticks;
+                if (Math.Abs(actualTicks - tp.StartTicksUtc) > TimeSpan.TicksPerMillisecond * 50) return;
+                TerminateProcess(hProc, 1);
             }
             catch
             {
             }
+            finally
+            {
+                if (hProc != IntPtr.Zero) CloseHandle(hProc);
+            }
         }
 
-        private static string TryGetLongFullPath(string path)
+        private static string TryGetFinalPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            IntPtr h = IntPtr.Zero;
+            try
+            {
+                h = CreateFileW(path, 0, FILE_SHARE_READ_WRITE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+                if (h == IntPtr.Zero || h == INVALID_HANDLE_VALUE) return null;
+                uint needed = GetFinalPathNameByHandleW(h, null, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+                if (needed == 0 || needed > 32768) return null;
+                var sb = new StringBuilder((int)needed + 1);
+                uint written = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+                if (written == 0 || written >= sb.Capacity) return null;
+                string res = sb.ToString();
+                if (res.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                    res = @"\\" + res.Substring(8);
+                else if (res.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase))
+                    res = res.Substring(4);
+                return res;
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (h != IntPtr.Zero && h != INVALID_HANDLE_VALUE) CloseHandle(h);
+            }
+        }
+
+        internal static string TryGetLongFullPath(string path)
         {
             string full = Path.GetFullPath(path);
+            string final = TryGetFinalPath(full);
+            if (!string.IsNullOrEmpty(final)) return final;
             try
             {
                 uint needed = GetLongPathNameW(full, null, 0);

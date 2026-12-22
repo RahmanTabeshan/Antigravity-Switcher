@@ -149,9 +149,12 @@ let currentStep = 'init';
 
 const rl = readline.createInterface({ input: child.stdout });
 const pending = new Map();
+const nullErrors = [];
 rl.on('line', (line) => {
   const msg = JSON.parse(line);
-  if (msg.id && pending.has(msg.id)) {
+  if (msg.id === null && msg.error) {
+    nullErrors.push(msg.error);
+  } else if (msg.id !== undefined && msg.id !== null && pending.has(msg.id)) {
     const resolve = pending.get(msg.id);
     pending.delete(msg.id);
     resolve(msg);
@@ -247,14 +250,18 @@ function call(id, method, params) {
   currentStep = 'log_rotation';
   const logDir = path.join(fakeLocalAppData, 'AntigravitySwitcher');
   fs.writeFileSync(path.join(logDir, 'switch.log'), 'x'.repeat(262144), 'utf8');
+  const staleRot = path.join(logDir, 'switch.log.rot.stale123.tmp');
+  fs.writeFileSync(staleRot, 'old', 'utf8');
+  const past = new Date(Date.now() - 120000);
+  fs.utimesSync(staleRot, past, past);
   const vm = require('vm');
   const src = fs.readFileSync(serverPath, 'utf8');
   const maxMatch = src.match(/const MAX_LOG_BYTES = \d+ \* \d+;/);
   const fnMatch = src.match(/function logSwitchEvent\([\s\S]*?\n\}/);
   assert(maxMatch && fnMatch, 'MAX_LOG_BYTES and logSwitchEvent must exist');
   const ctx = {
-    fs, path, os: require('os'),
-    process: { env: { LOCALAPPDATA: fakeLocalAppData } },
+    fs, path, os: require('os'), crypto: require('crypto'),
+    process: { pid: 12345, env: { LOCALAPPDATA: fakeLocalAppData } },
     Date,
   };
   vm.runInNewContext(maxMatch[0] + '\n' + fnMatch[0] + '\nlogSwitchEvent("rotate-test");', ctx);
@@ -262,10 +269,57 @@ function call(id, method, params) {
   const rotatedSize = fs.statSync(path.join(logDir, 'switch.log')).size;
   assert(rotatedSize < 1024, 'New switch.log should contain only the rotated entry');
   assert(!fs.existsSync(path.join(logDir, 'switch.log.lock')), 'switch.log.lock must be cleaned up');
+  assert(!fs.existsSync(staleRot), 'Stale switch.log.rot.*.tmp must be cleaned up on rotation');
+
+  currentStep = 'sync_all_no_latch';
+  const syncFnMatch = src.match(/function runSyncAll\([\s\S]*?\n\}/);
+  assert(syncFnMatch, 'runSyncAll must exist');
+  const EventEmitter = require('events');
+  let exeValue = '';
+  let spawnCalls = 0;
+  const syncCtx = {
+    syncAllInFlight: null,
+    syncAllTimedOut: false,
+    syncAllChildExited: true,
+    MAX_CHILD_OUTPUT_BYTES: 65536,
+    StringDecoder: require('string_decoder').StringDecoder,
+    path, process, setTimeout, clearTimeout,
+    getSwitcherExe: () => exeValue,
+    readAccountsSummary: () => ({ accounts: [] }),
+    logSwitchEvent: () => {},
+    getSystemExe: (a, b) => b,
+    spawn: () => {
+      spawnCalls++;
+      if (spawnCalls === 1) throw new Error('spawn EACCES');
+      const ee = new EventEmitter();
+      ee.stdout = null; ee.stderr = null;
+      process.nextTick(() => { ee.emit('exit', 0); ee.emit('close', 0); });
+      return ee;
+    },
+  };
+  await vm.runInNewContext(
+    syncFnMatch[0] + '\n(async () => { ' +
+    'const r1 = await runSyncAll(); if (r1.ok) throw new Error("r1 should fail"); ' +
+    'setExe("C:\\\\fake\\\\Antigravity Switcher.exe"); ' +
+    'const r2 = await runSyncAll(); if (r2.ok) throw new Error("r2 should fail"); ' +
+    'const r3 = await runSyncAll(); if (!r3.ok) throw new Error("r3 should succeed after unlatched retry: " + r3.error); ' +
+    '})()',
+    Object.assign(syncCtx, { setExe: (v) => { exeValue = v; } })
+  ).catch((e) => { throw new Error('sync_all_no_latch failed: ' + e.message); });
+
+  currentStep = 'jsonrpc_null_and_oversized';
+  child.stdin.write('null\n');
+  child.stdin.write('{"jsonrpc":"2.0","id":null,"method":"ping"}\n');
+  child.stdin.write(' '.repeat(1024 * 1024 + 16) + '\n');
+  const pingAfter = await call(0, 'ping', {});
+  assert(pingAfter && pingAfter.id === 0 && pingAfter.result, 'Server must stay alive after null & oversized lines and handle id=0');
+  assert(nullErrors.filter((e) => e.code === -32600).length >= 2, 'Expected -32600 for bare null and id:null request');
+  assert(nullErrors.filter((e) => e.code === -32700).length >= 1, 'Expected -32700 for oversized stdin line');
 
   clearTimeout(hardTimeout);
   rl.close();
   child.kill();
+  await new Promise((r) => { child.once('exit', r); setTimeout(r, 1500); });
   console.log('[PASS] MCP plugin JSON-RPC smoke test');
   process.exit(0);
 })().catch((err) => {
@@ -277,8 +331,11 @@ function call(id, method, params) {
 });
 '@
     $smokePath = Join-Path $tempDir 'mcp_smoke.js'
+    # Copy mcp_server.js into $tempDir so a local plugin/launcher-config.json can NEVER leak into real %LOCALAPPDATA%
+    $isolatedMcpPath = Join-Path $tempDir 'mcp_server.js'
+    Copy-Item -LiteralPath $mcpPath -Destination $isolatedMcpPath -Force
     [System.IO.File]::WriteAllText($smokePath, $smokeScript, (New-Object System.Text.UTF8Encoding($false)))
-    & $node.Source $smokePath $mcpPath $expectedVersion $fakeLocalAppData
+    & $node.Source $smokePath $isolatedMcpPath $expectedVersion $fakeLocalAppData
     if ($LASTEXITCODE -ne 0) {
         throw "MCP plugin smoke test failed."
     }

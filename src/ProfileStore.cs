@@ -35,18 +35,22 @@ namespace AntigravitySwitcher
             _configPath = Path.Combine(_rootDir, "profiles.json");
             _backupPath = Path.Combine(_rootDir, "profiles.json.bak");
             _lockPath = Path.Combine(_rootDir, "switcher.agylock");
-            _serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+            _serializer = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
         }
 
         public static string GetDefaultRootDir()
         {
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrWhiteSpace(localAppData))
+                throw new InvalidOperationException("LocalApplicationData directory is unavailable.");
             return Path.Combine(localAppData, "AntigravitySwitcher");
         }
 
         public static string GetDefaultAntigravityDataDir()
         {
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            if (string.IsNullOrWhiteSpace(appData))
+                throw new InvalidOperationException("ApplicationData directory is unavailable.");
             return Path.Combine(appData, "Antigravity");
         }
 
@@ -87,9 +91,9 @@ namespace AntigravitySwitcher
         {
             lock (_syncRoot)
             {
-                if (!File.Exists(_configPath)) return null;
-                SwitcherConfig cfg = TryLoadFile(_configPath);
-                return cfg != null ? Normalize(cfg) : null;
+                LoadStatus status;
+                SwitcherConfig cfg = TryLoadFile(_configPath, out status);
+                return (status == LoadStatus.Ok && cfg != null) ? Normalize(cfg) : null;
             }
         }
 
@@ -229,12 +233,6 @@ namespace AntigravitySwitcher
         /// default system app_storage.json during another account's session or QuotaSwap.
         /// Never reads any token, cookie, or auth field.
         /// </summary>
-        public bool RefreshAccountEmails(SwitcherConfig config)
-        {
-            SwitcherConfig updated = config;
-            return RefreshAccountEmailsLocked(ref updated, GetDefaultAntigravityDataDir(), 250);
-        }
-
         public bool RefreshAccountEmailsLocked(ref SwitcherConfig config, string defaultSystemDataDir, int lockTimeoutMs)
         {
             if (config == null || config.Profiles == null) return false;
@@ -280,7 +278,7 @@ namespace AntigravitySwitcher
             }
         }
 
-        public bool RefreshAccountEmails(SwitcherConfig config, string defaultSystemDataDir)
+        internal bool RefreshAccountEmails(SwitcherConfig config, string defaultSystemDataDir)
         {
             if (config == null || config.Profiles == null) return false;
             lock (_syncRoot)
@@ -312,7 +310,9 @@ namespace AntigravitySwitcher
             var updates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (config == null || config.Profiles == null) return updates;
 
-            bool quotaSwapActive = QuotaService.IsQuotaSwapInProgress || QuotaService.HasPendingJournal(this);
+            bool quotaSwapActive = QuotaService.IsQuotaSwapInProgress ||
+                                   QuotaService.HasPendingJournal(this) ||
+                                   Program.HasPendingSwitchJournal(this);
             DateTime quotaSwapTouchedUtc = QuotaService.GetEffectiveQuotaSwapDefaultStorageWriteUtc(this);
 
             foreach (ProfileItem p in config.Profiles)
@@ -333,13 +333,13 @@ namespace AntigravitySwitcher
 
                 string dataDir = p.IsDefaultSystemProfile ? defaultSystemDataDir : GetProfileDataDir(p);
                 DateTime storageWriteUtc;
-                string email = ReadLastLoginUsername(dataDir, out storageWriteUtc);
+                string email = ReadLastLoginUsernameFromDir(dataDir, out storageWriteUtc);
                 if (string.IsNullOrWhiteSpace(email)) continue;
 
                 // 4. Ignore default app_storage.json writes made by QuotaSwap or stale from before switching back.
                 if (p.IsDefaultSystemProfile)
                 {
-                    if (quotaSwapTouchedUtc != DateTime.MinValue && storageWriteUtc == quotaSwapTouchedUtc)
+                    if (quotaSwapTouchedUtc != DateTime.MinValue && storageWriteUtc <= quotaSwapTouchedUtc)
                     {
                         continue;
                     }
@@ -394,11 +394,6 @@ namespace AntigravitySwitcher
             }
         }
 
-        private string ReadLastLoginUsername(string profileDataDir, out DateTime writeTimeUtc)
-        {
-            return ReadLastLoginUsernameFromDir(profileDataDir, out writeTimeUtc);
-        }
-
         /// <summary>
         /// Reads ONLY the non-secret "agy.onboarding.lastLoginUsername" key from a profile data
         /// directory's app_storage.json (the Gmail address Antigravity last signed in with in that
@@ -410,23 +405,49 @@ namespace AntigravitySwitcher
             writeTimeUtc = DateTime.MinValue;
             if (string.IsNullOrWhiteSpace(profileDataDir)) return "";
             string appStoragePath = Path.Combine(profileDataDir, "app_storage.json");
-            if (!File.Exists(appStoragePath)) return "";
 
             try
             {
-                writeTimeUtc = File.GetLastWriteTimeUtc(appStoragePath);
-                string json = File.ReadAllText(appStoragePath, Encoding.UTF8);
+                if (!File.Exists(appStoragePath)) return "";
+                const int maxStorageBytes = 4 * 1024 * 1024;
+                DateTime beforeUtc = File.GetLastWriteTimeUtc(appStoragePath);
+                string json;
+                using (var fs = new FileStream(appStoragePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (fs.Length <= 0 || fs.Length > maxStorageBytes) return "";
+                    using (var ms = new MemoryStream((int)Math.Min(fs.Length, 65536)))
+                    {
+                        byte[] buf = new byte[8192];
+                        int total = 0;
+                        int read;
+                        while ((read = fs.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            total += read;
+                            if (total > maxStorageBytes) return "";
+                            ms.Write(buf, 0, read);
+                        }
+                        if (total == 0) return "";
+                        using (var sr = new StreamReader(new MemoryStream(ms.GetBuffer(), 0, (int)ms.Length, false), Encoding.UTF8, true))
+                        {
+                            json = sr.ReadToEnd();
+                        }
+                    }
+                }
+                DateTime afterUtc = File.GetLastWriteTimeUtc(appStoragePath);
+                if (beforeUtc != afterUtc) return "";
+                writeTimeUtc = afterUtc;
+
                 if (string.IsNullOrWhiteSpace(json)) return "";
-                var serializer = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                var serializer = new JavaScriptSerializer { MaxJsonLength = maxStorageBytes };
                 var dict = serializer.DeserializeObject(json) as Dictionary<string, object>;
                 if (dict == null) return "";
 
                 object val;
-                if (dict.TryGetValue("agy.onboarding.lastLoginUsername", out val) && val != null)
+                if (dict.TryGetValue("agy.onboarding.lastLoginUsername", out val) && val is string)
                 {
-                    string username = Convert.ToString(val).Trim();
-                    // Only accept plausible non-empty account labels (no whitespace/newlines)
-                    if (username.Length > 0 && username.Length <= 128 && username.IndexOfAny(new[] { '\r', '\n', '\t' }) < 0)
+                    string username = ((string)val).Trim();
+                    // Only accept plausible non-empty account labels (no whitespace/control characters)
+                    if (username.Length > 0 && username.Length <= 128 && !ContainsWhitespaceOrControl(username))
                     {
                         return username;
                     }
@@ -438,32 +459,95 @@ namespace AntigravitySwitcher
             return "";
         }
 
-        private SwitcherConfig TryLoadFile(string path)
+        private static bool ContainsWhitespaceOrControl(string value)
         {
-            LoadStatus status;
-            return TryLoadFile(path, out status);
+            for (int i = 0; i < value.Length; i++)
+            {
+                char ch = value[i];
+                if (char.IsWhiteSpace(ch) || char.IsControl(ch)) return true;
+            }
+            return false;
         }
 
-        private SwitcherConfig TryLoadFile(string path, out LoadStatus status)
+        private SwitcherConfig TryDeserializeConfig(byte[] bytes, out LoadStatus status)
         {
-            if (!File.Exists(path))
+            if (bytes == null || bytes.Length == 0 || bytes.Length > 8L * 1024L * 1024L)
             {
-                status = LoadStatus.Missing;
+                status = LoadStatus.Corrupt;
                 return null;
             }
+            try
+            {
+                string json;
+                using (var ms = new MemoryStream(bytes, false))
+                using (var sr = new StreamReader(ms, Encoding.UTF8, true))
+                {
+                    json = sr.ReadToEnd();
+                }
+                if (string.IsNullOrWhiteSpace(json))
+                {
+                    status = LoadStatus.Corrupt;
+                    return null;
+                }
+                var dict = _serializer.DeserializeObject(json) as Dictionary<string, object>;
+                object profilesObj;
+                if (dict == null || !dict.TryGetValue("Profiles", out profilesObj) || !(profilesObj is object[]))
+                {
+                    status = LoadStatus.Corrupt;
+                    return null;
+                }
+                SwitcherConfig cfg = _serializer.Deserialize<SwitcherConfig>(json);
+                status = cfg != null ? LoadStatus.Ok : LoadStatus.Corrupt;
+                return cfg;
+            }
+            catch
+            {
+                status = LoadStatus.Corrupt;
+                return null;
+            }
+        }
+
+        private byte[] ReadCappedBytesWithRetry(string path, out LoadStatus status)
+        {
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 try
                 {
-                    string json = File.ReadAllText(path, Encoding.UTF8);
-                    if (string.IsNullOrWhiteSpace(json))
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                     {
-                        status = LoadStatus.Corrupt;
-                        return null;
+                        if (fs.Length > 8L * 1024L * 1024L)
+                        {
+                            status = LoadStatus.Corrupt;
+                            return null;
+                        }
+                        int len = (int)fs.Length;
+                        byte[] buf = new byte[len];
+                        int offset = 0;
+                        while (offset < len)
+                        {
+                            int read = fs.Read(buf, offset, len - offset);
+                            if (read <= 0) break;
+                            offset += read;
+                        }
+                        if (offset != len)
+                        {
+                            if (attempt < 2) { System.Threading.Thread.Sleep(50 * (attempt + 1)); continue; }
+                            status = LoadStatus.IoError;
+                            return null;
+                        }
+                        status = LoadStatus.Ok;
+                        return buf;
                     }
-                    SwitcherConfig cfg = _serializer.Deserialize<SwitcherConfig>(json);
-                    status = cfg != null ? LoadStatus.Ok : LoadStatus.Corrupt;
-                    return cfg;
+                }
+                catch (FileNotFoundException)
+                {
+                    status = LoadStatus.Missing;
+                    return null;
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    status = LoadStatus.Missing;
+                    return null;
                 }
                 catch (IOException)
                 {
@@ -485,14 +569,16 @@ namespace AntigravitySwitcher
                     status = LoadStatus.IoError;
                     return null;
                 }
-                catch
-                {
-                    status = LoadStatus.Corrupt;
-                    return null;
-                }
             }
             status = LoadStatus.IoError;
             return null;
+        }
+
+        private SwitcherConfig TryLoadFile(string path, out LoadStatus status)
+        {
+            byte[] bytes = ReadCappedBytesWithRetry(path, out status);
+            if (status != LoadStatus.Ok) return null;
+            return TryDeserializeConfig(bytes, out status);
         }
 
         public void SaveAtomic(SwitcherConfig config)
@@ -508,7 +594,16 @@ namespace AntigravitySwitcher
                 EnsureDirectories();
                 config = Normalize(config);
 
-                string json = PrettyPrintJson(_serializer.Serialize(config));
+                string compactJson = _serializer.Serialize(config);
+                string json = PrettyPrintJson(compactJson);
+                if (Encoding.UTF8.GetByteCount(json) > 8 * 1024 * 1024)
+                {
+                    json = compactJson;
+                }
+                if (Encoding.UTF8.GetByteCount(json) > 8 * 1024 * 1024)
+                {
+                    throw new InvalidDataException("Serialized profiles.json exceeds 8 MB safety limit.");
+                }
                 string tempPath = _configPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 bool movedMain = false;
 
@@ -522,7 +617,7 @@ namespace AntigravitySwitcher
                         fs.Flush(true);
                     }
 
-                    // Retry briefly in case another process (e.g. plugin) briefly holds the file open
+                    // Retry briefly in case another process (e.g. plugin) or AV briefly holds the file open
                     int attempts = 0;
                     while (true)
                     {
@@ -530,7 +625,18 @@ namespace AntigravitySwitcher
                         {
                             if (!movedMain && File.Exists(_configPath))
                             {
-                                File.Replace(tempPath, _configPath, updateBackup ? _backupPath : null, true);
+                                bool replaceBackup = false;
+                                if (updateBackup)
+                                {
+                                    LoadStatus diskStatus;
+                                    SwitcherConfig existing = TryLoadFile(_configPath, out diskStatus);
+                                    if (diskStatus == LoadStatus.IoError)
+                                    {
+                                        throw new IOException("Existing profiles.json is temporarily locked; retrying backup check.");
+                                    }
+                                    replaceBackup = (diskStatus == LoadStatus.Ok && existing != null);
+                                }
+                                File.Replace(tempPath, _configPath, replaceBackup ? _backupPath : null, true);
                                 movedMain = true;
                             }
                             else if (!movedMain)
@@ -540,11 +646,17 @@ namespace AntigravitySwitcher
                             }
                             if (updateBackup && movedMain && !File.Exists(_backupPath))
                             {
-                                File.Copy(_configPath, _backupPath, true);
+                                WriteBackupFileAtomic(json, _backupPath);
                             }
                             break;
                         }
                         catch (IOException)
+                        {
+                            attempts++;
+                            if (attempts >= 5) throw;
+                            System.Threading.Thread.Sleep(60 * attempts);
+                        }
+                        catch (UnauthorizedAccessException)
                         {
                             attempts++;
                             if (attempts >= 5) throw;
@@ -560,24 +672,82 @@ namespace AntigravitySwitcher
             }
         }
 
+        private static void WriteBackupFileAtomic(string json, string backupPath)
+        {
+            string bakTmp = backupPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var fs = new FileStream(bakTmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var sw = new StreamWriter(fs, new UTF8Encoding(false)))
+                {
+                    sw.Write(json);
+                    sw.Flush();
+                    fs.Flush(true);
+                }
+                if (File.Exists(backupPath)) File.Replace(bakTmp, backupPath, null, true);
+                else File.Move(bakTmp, backupPath);
+            }
+            catch
+            {
+                TryDeleteFile(bakTmp);
+            }
+        }
+
         public bool RollbackFromBackup()
+        {
+            return RollbackFromBackup(null);
+        }
+
+        internal bool RollbackFromBackup(string expectedActiveProfileId)
         {
             lock (_syncRoot)
             {
-                if (!File.Exists(_backupPath)) return false;
-                SwitcherConfig backup = TryLoadFile(_backupPath);
-                if (backup == null) return false;
+                LoadStatus readStatus;
+                byte[] bytes = ReadCappedBytesWithRetry(_backupPath, out readStatus);
+                if (readStatus != LoadStatus.Ok || bytes == null) return false;
+                LoadStatus bakStatus;
+                SwitcherConfig backup = TryDeserializeConfig(bytes, out bakStatus);
+                if (bakStatus != LoadStatus.Ok || backup == null) return false;
+                if (!string.IsNullOrEmpty(expectedActiveProfileId) &&
+                    !string.Equals(backup.ActiveProfileId, expectedActiveProfileId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
                 string tempPath = _configPath + ".rollback." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {
-                    File.Copy(_backupPath, tempPath, true);
-                    if (File.Exists(_configPath))
+                    using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
-                        File.Replace(tempPath, _configPath, null, true);
+                        fs.Write(bytes, 0, bytes.Length);
+                        fs.Flush(true);
                     }
-                    else
+                    int attempts = 0;
+                    while (true)
                     {
-                        File.Move(tempPath, _configPath);
+                        try
+                        {
+                            if (File.Exists(_configPath))
+                            {
+                                File.Replace(tempPath, _configPath, null, true);
+                            }
+                            else
+                            {
+                                File.Move(tempPath, _configPath);
+                            }
+                            break;
+                        }
+                        catch (IOException)
+                        {
+                            attempts++;
+                            if (attempts >= 5) throw;
+                            System.Threading.Thread.Sleep(50 * attempts);
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            attempts++;
+                            if (attempts >= 5) throw;
+                            System.Threading.Thread.Sleep(50 * attempts);
+                        }
                     }
                     return true;
                 }
@@ -599,14 +769,31 @@ namespace AntigravitySwitcher
             return AddBlankProfileCore(config, false);
         }
 
+        private bool ProfileSlotOccupied(SwitcherConfig config, string id)
+        {
+            if (FindById(config, id) != null) return true;
+            string candidate = Path.Combine(_profilesDir, SanitizeProfileId(id));
+            try
+            {
+                File.GetAttributes(candidate);
+                return true;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+
         private ProfileItem AddBlankProfileCore(SwitcherConfig config, bool save)
         {
             lock (_syncRoot)
             {
+                EnsureDirectories();
                 int nextNum = config.Profiles.Count + 1;
                 string uniqueId = "account-" + nextNum;
-                while (FindById(config, uniqueId) != null)
+                int attempts = 0;
+                while (ProfileSlotOccupied(config, uniqueId))
                 {
+                    if (++attempts > 10000)
+                        throw new IOException("Could not allocate a unique profile directory ID.");
                     nextNum++;
                     uniqueId = "account-" + nextNum;
                 }
@@ -640,11 +827,15 @@ namespace AntigravitySwitcher
 
             lock (_syncRoot)
             {
+                EnsureDirectories();
                 string baseId = GenerateProfileId(name);
                 string uniqueId = baseId;
                 int counter = 2;
-                while (FindById(config, uniqueId) != null)
+                int attempts = 0;
+                while (ProfileSlotOccupied(config, uniqueId))
                 {
+                    if (++attempts > 10000)
+                        throw new IOException("Could not allocate a unique profile directory ID.");
                     uniqueId = baseId + "-" + counter;
                     counter++;
                 }
@@ -719,6 +910,9 @@ namespace AntigravitySwitcher
                         "To avoid session mismatch, switch to another account first before removing this profile."
                     ));
 
+                if (deleteFolder && !save)
+                    throw new InvalidOperationException("Refusing to delete profile directory before config is saved.");
+
                 string dir = GetProfileDataDir(item);
                 config.Profiles.Remove(item);
                 if (save) SaveAtomic(config);
@@ -728,7 +922,9 @@ namespace AntigravitySwitcher
                     // Safety check: only delete directories strictly inside _profilesDir, never following reparse points
                     string fullDir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar);
                     string fullRoot = Path.GetFullPath(_profilesDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                    if (fullDir.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase) && !ContainsReparsePoint(fullDir))
+                    if (fullDir.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase) &&
+                        !ContainsReparsePointInAncestors(fullDir) &&
+                        !ContainsReparsePoint(fullDir))
                     {
                         Directory.Delete(fullDir, true);
                     }
@@ -736,15 +932,56 @@ namespace AntigravitySwitcher
             }
         }
 
+        internal static bool ContainsReparsePointInAncestors(string path)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path)) return true;
+                string cur = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string root = (Path.GetPathRoot(cur) ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                while (!string.IsNullOrEmpty(cur) && !string.Equals(cur, root, StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        if ((File.GetAttributes(cur) & FileAttributes.ReparsePoint) != 0) return true;
+                    }
+                    catch (FileNotFoundException) { }
+                    catch (DirectoryNotFoundException) { }
+                    string parent = Path.GetDirectoryName(cur);
+                    if (string.IsNullOrEmpty(parent) || string.Equals(parent, cur, StringComparison.OrdinalIgnoreCase)) break;
+                    cur = parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                }
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
         internal static bool ContainsReparsePoint(string path)
         {
             try
             {
-                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return true;
-                if (!Directory.Exists(path)) return false;
-                foreach (string sub in Directory.GetDirectories(path, "*", SearchOption.AllDirectories))
+                FileAttributes attrs = File.GetAttributes(path);
+                if ((attrs & FileAttributes.ReparsePoint) != 0) return true;
+                if ((attrs & FileAttributes.Directory) == 0) return false;
+
+                // Iterative TopDirectoryOnly walk so we NEVER traverse into a junction/symlink
+                var stack = new Stack<string>();
+                stack.Push(path);
+                while (stack.Count > 0)
                 {
-                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) return true;
+                    string cur = stack.Pop();
+                    foreach (string file in Directory.GetFiles(cur, "*", SearchOption.TopDirectoryOnly))
+                    {
+                        if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) return true;
+                    }
+                    foreach (string sub in Directory.GetDirectories(cur, "*", SearchOption.TopDirectoryOnly))
+                    {
+                        if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) return true;
+                        stack.Push(sub);
+                    }
                 }
                 return false;
             }
@@ -782,6 +1019,8 @@ namespace AntigravitySwitcher
         public static string SanitizeProfileId(string id)
         {
             string clean = Regex.Replace((id ?? "").Trim().ToLowerInvariant(), @"[^a-z0-9\-_]", "");
+            if (string.IsNullOrEmpty(clean)) throw new ArgumentException(I18n.T("شناسهٔ پروفایل نامعتبر است.", "Invalid profile ID."));
+            if (clean.Length > 64) clean = clean.Substring(0, 64).Trim('-');
             if (string.IsNullOrEmpty(clean)) throw new ArgumentException(I18n.T("شناسهٔ پروفایل نامعتبر است.", "Invalid profile ID."));
             if (ReservedDeviceNames.Contains(clean)) clean += "-p";
             return clean;
@@ -835,6 +1074,11 @@ namespace AntigravitySwitcher
                 {
                     candidate = "profile-" + Guid.NewGuid().ToString("N").Substring(0, 6);
                 }
+                if (candidate.Length > 64) candidate = candidate.Substring(0, 64).Trim('-');
+                if (string.IsNullOrEmpty(candidate))
+                {
+                    candidate = "profile-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                }
                 if (ReservedDeviceNames.Contains(candidate)) candidate += "-p";
                 p.Id = candidate;
 
@@ -842,14 +1086,30 @@ namespace AntigravitySwitcher
                 {
                     string baseId = p.Id;
                     int suffix = 2;
-                    while (seenIds.Contains(baseId + "-" + suffix)) suffix++;
-                    p.Id = baseId + "-" + suffix;
+                    string candidateWithSuffix;
+                    do
+                    {
+                        string suffixText = "-" + suffix;
+                        int maxBaseLen = Math.Max(0, 64 - suffixText.Length);
+                        string trimmedBase = baseId.Length > maxBaseLen ? baseId.Substring(0, maxBaseLen).Trim('-') : baseId;
+                        if (string.IsNullOrEmpty(trimmedBase))
+                        {
+                            trimmedBase = "p-" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                        }
+                        candidateWithSuffix = trimmedBase + suffixText;
+                        suffix++;
+                    } while (seenIds.Contains(candidateWithSuffix));
+                    p.Id = candidateWithSuffix;
                 }
                 seenIds.Add(p.Id);
 
                 if (string.IsNullOrWhiteSpace(p.Name)) p.Name = p.Id;
                 if (!IsValidHexColor(p.ColorHex)) p.ColorHex = "#2563EB";
-                if (p.IsDefaultSystemProfile) hasDefault = true;
+                if (p.IsDefaultSystemProfile)
+                {
+                    if (hasDefault) p.IsDefaultSystemProfile = false;
+                    else hasDefault = true;
+                }
             }
             if (!hasDefault)
             {

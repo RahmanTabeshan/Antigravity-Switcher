@@ -9,9 +9,20 @@ namespace AntigravitySwitcher
     {
         public static string FindAntigravityExe(string preferredPath)
         {
-            if (!string.IsNullOrWhiteSpace(preferredPath) && File.Exists(preferredPath))
+            if (!string.IsNullOrWhiteSpace(preferredPath))
             {
-                return Path.GetFullPath(preferredPath);
+                try
+                {
+                    if (Path.IsPathRooted(preferredPath) &&
+                        string.Equals(Path.GetExtension(preferredPath), ".exe", StringComparison.OrdinalIgnoreCase) &&
+                        File.Exists(preferredPath))
+                    {
+                        return Path.GetFullPath(preferredPath);
+                    }
+                }
+                catch
+                {
+                }
             }
 
             var candidates = new List<string>();
@@ -73,7 +84,9 @@ namespace AntigravitySwitcher
                 UseShellExecute = true
             };
 
-            Process.Start(psi);
+            using (Process launched = Process.Start(psi))
+            {
+            }
         }
     }
 }

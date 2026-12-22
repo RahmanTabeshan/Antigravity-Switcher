@@ -206,7 +206,7 @@ namespace AntigravitySwitcher
             using (Font fAvatar = Theme.CreateMonoFont(13.5f, FontStyle.Bold))
             {
                 TextRenderer.DrawText(g, GetAvatarInitial(_profile.DisplayName), fAvatar, avatarRect, Theme.TextPrimary,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
             }
 
             // Action buttons (left in RTL, right in LTR): [⋯] [↻] [Switch (inactive only)]
@@ -267,15 +267,15 @@ namespace AntigravitySwitcher
             using (Font fBadge = Theme.CreateFont(7.8f, FontStyle.Bold))
             using (Font fSub = Theme.CreateFont(8.3f, FontStyle.Regular))
             {
-                Size titleSize = TextRenderer.MeasureText(displayTitle, fTitle);
+                Size titleSize = TextRenderer.MeasureText(displayTitle, fTitle, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix);
                 int clampedTitleW = Math.Min(titleSize.Width + 4, textWidth);
                 Rectangle titleRect = rtl
                     ? new Rectangle(textRight - clampedTitleW, 17, clampedTitleW, 24)
                     : new Rectangle(textLeft, 17, clampedTitleW, 24);
 
                 TextFormatFlags titleFlags = (hasEmail || !rtl)
-                    ? ((rtl ? TextFormatFlags.Right : TextFormatFlags.Left) | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine)
-                    : (TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                    ? ((rtl ? TextFormatFlags.Right : TextFormatFlags.Left) | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix)
+                    : (TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.RightToLeft | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
                 TextRenderer.DrawText(g, displayTitle, fTitle, titleRect, Theme.TextPrimary, titleFlags);
 
@@ -315,7 +315,7 @@ namespace AntigravitySwitcher
                 var metaRect = new Rectangle(textLeft, 41, textWidth, 20);
                 TextRenderer.DrawText(g, metaLine, fSub, metaRect, Theme.TextMuted,
                     (rtl ? (TextFormatFlags.Right | TextFormatFlags.RightToLeft) : TextFormatFlags.Left) |
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
                 // Divider line above quota section
                 int divLeft = rtl ? 16 : 24;
@@ -363,7 +363,7 @@ namespace AntigravitySwitcher
                             using (var ppen = new Pen(pillBorder)) g.DrawPath(ppen, pp);
                         }
                         TextRenderer.DrawText(g, pillText, fBadge, _modelsPillRect, Theme.AccentCyan,
-                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | (rtl ? TextFormatFlags.RightToLeft : TextFormatFlags.Default));
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | (rtl ? TextFormatFlags.RightToLeft : TextFormatFlags.Default));
 
                         if (rtl) barsLeft = _modelsPillRect.Right + 16;
                         else barsRight = _modelsPillRect.Left - 16;
@@ -526,6 +526,10 @@ namespace AntigravitySwitcher
         {
             if (string.IsNullOrWhiteSpace(text)) return "?";
             string trimmed = text.Trim();
+            if (trimmed.Length >= 2 && char.IsSurrogatePair(trimmed, 0))
+            {
+                return trimmed.Substring(0, 2);
+            }
             char ch = trimmed[0];
             return char.IsLetterOrDigit(ch) ? char.ToUpperInvariant(ch).ToString() : "A";
         }

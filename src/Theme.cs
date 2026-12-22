@@ -428,14 +428,19 @@ namespace AntigravitySwitcher
         public static string MaskEmail(string email)
         {
             if (string.IsNullOrWhiteSpace(email)) return "";
-            int at = email.IndexOf('@');
+            string trimmed = email.Trim();
+            int at = trimmed.IndexOf('@');
             if (at <= 0)
             {
-                return email.Length <= 2 ? "••" : email.Substring(0, 2) + "••••";
+                if (trimmed.Length <= 2) return "••";
+                int cut = (trimmed.Length >= 2 && char.IsSurrogatePair(trimmed, 0)) ? 2 : (char.IsHighSurrogate(trimmed[1]) ? 1 : 2);
+                return trimmed.Substring(0, cut) + "••••";
             }
-            string local = email.Substring(0, at);
-            string domain = email.Substring(at);
-            string prefix = local.Length <= 2 ? local.Substring(0, 1) : local.Substring(0, 2);
+            string local = trimmed.Substring(0, at);
+            string domain = trimmed.Substring(at);
+            int pLen = local.Length <= 2 ? 1 : 2;
+            if (local.Length > pLen && char.IsHighSurrogate(local[pLen - 1])) pLen = (pLen == 1) ? 2 : 1;
+            string prefix = local.Substring(0, Math.Min(pLen, local.Length));
             return prefix + "••••" + domain;
         }
 
@@ -464,7 +469,7 @@ namespace AntigravitySwitcher
                     return mins > 0 ? ("Resets in " + hours + "h " + mins + "m") : ("Resets in " + hours + "h");
                 return mins > 0 ? ("ریست تا " + hours + " ساعت و " + mins + " دقیقه") : ("ریست تا " + hours + " ساعت");
             }
-            int m = Math.Max(1, (int)Math.Ceiling(diff.TotalMinutes));
+            int m = Math.Max(1, Math.Min(59, (int)Math.Ceiling(diff.TotalMinutes)));
             return I18n.IsEnglish ? ("Resets in " + m + "m") : ("ریست تا " + m + " دقیقه");
         }
 
@@ -580,7 +585,7 @@ namespace AntigravitySwitcher
                 RightToLeft = I18n.IsRtl ? RightToLeft.Yes : RightToLeft.No,
                 ShowImageMargin = true,
                 ImageScalingSize = new Size(16, 16),
-                Font = CreateFont(9f, FontStyle.Regular),
+                Font = GetCachedFont(9f, FontStyle.Regular),
                 BackColor = BgCard,
                 ForeColor = TextPrimary,
                 Renderer = new ToolStripProfessionalRenderer(new DarkMenuColorTable())
@@ -813,7 +818,7 @@ namespace AntigravitySwitcher
             Cursor = Cursors.Hand;
             TabStop = true;
             AccessibleRole = AccessibleRole.ComboBox;
-            Font = Theme.CreateFont(8.4f, FontStyle.Bold);
+            Font = Theme.GetCachedFont(8.4f, FontStyle.Bold);
             Size = new Size(106, 32);
         }
 
@@ -887,7 +892,7 @@ namespace AntigravitySwitcher
                                     TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
             if (I18n.IsRtl) flags |= TextFormatFlags.RightToLeft;
 
-            TextRenderer.DrawText(g, Text, Font, textRect, Theme.TextPrimary, flags);
+            TextRenderer.DrawText(g, Text, Font, textRect, Theme.TextPrimary, flags | TextFormatFlags.NoPrefix);
         }
     }
 
@@ -939,7 +944,7 @@ namespace AntigravitySwitcher
             Cursor = Cursors.Hand;
             TabStop = true;
             AccessibleRole = AccessibleRole.PushButton;
-            Font = Theme.CreateFont(9f, FontStyle.Bold);
+            Font = Theme.GetCachedFont(9f, FontStyle.Bold);
             Size = new Size(120, 34);
         }
 
@@ -1152,7 +1157,7 @@ namespace AntigravitySwitcher
             Cursor = Cursors.Hand;
             TabStop = true;
             AccessibleRole = AccessibleRole.PushButton;
-            Font = Theme.CreateFont(9.0f, FontStyle.Bold);
+            Font = Theme.GetCachedFont(9.0f, FontStyle.Bold);
             Size = new Size(140, 32);
         }
 
@@ -1211,7 +1216,7 @@ namespace AntigravitySwitcher
                 ? new Rectangle(8, 0, Width - 32, Height)
                 : new Rectangle(24, 0, Width - 32, Height);
             TextFormatFlags tf = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
-                                 TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+                                 TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
             if (_rtlText) tf |= TextFormatFlags.RightToLeft;
             TextRenderer.DrawText(g, Text, Font, textRect, fg, tf);
         }

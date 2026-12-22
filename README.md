@@ -15,7 +15,7 @@
 
   <p>
     <a href="https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest">
-      <img src="https://img.shields.io/badge/Release-v1.22.0-2563EB?style=flat-square" alt="Release" />
+      <img src="https://img.shields.io/badge/Release-v1.22.1-2563EB?style=flat-square" alt="Release" />
     </a>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0891B2?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/.NET%20Framework-4.0%2B-047857?style=flat-square" alt=".NET Framework" />
@@ -53,14 +53,14 @@
 
 از صفحهٔ [**GitHub Releases**](https://github.com/RahmanTabeshan/Antigravity-Switcher/releases/latest) دانلود کنید:
 
-1. **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.22.0.exe`
+1. **نصاب ویندوز (پیشنهادی):** `Antigravity-Switcher-Setup-1.22.1.exe`
    - نصب کاملاً per-user (`PrivilegesRequired=lowest`) در مسیر `%LOCALAPPDATA%\Programs\Antigravity Switcher\` بدون نیاز به دسترسی Admin
    - ساخت شورتکات دسکتاپ و منوی استارت با آیکون اختصاصی
    - گزینهٔ اختیاری **«Add optional shortcut plugin inside Antigravity»** داخل ویزارد نصب (فایل `mcp_config.json` هنگام انتخاب این گزینه یا وجود پلاگین قبلی ساخته/به‌روز می‌شود)
    - حذف استاندارد از **Add/Remove Programs** (با حفظ اکانت‌ها و پروفایل‌های ذخیره‌شده)
-2. **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.22.0.exe`
+2. **نسخهٔ پرتابل تک‌فایلی:** `Antigravity-Switcher-Portable-1.22.1.exe`
 
-> **نکته:** آپدیتر داخلی اکنون پیش از دانلود و اجرای هر نسخه، امضای مستقل **RSA-3072 / SHA-256** (`SHA256SUMS.txt.sig`) را با کلید عمومی پین‌شده داخل برنامه راستی‌آزمایی می‌کند و سپس هش `SHA256SUMS.txt` را می‌سنجد؛ بنابراین حتی در صورت نفوذ به مخزن یا CI، آپدیت جعلی مسدود می‌شود. با این حال چون فایل اجرایی فعلاً بدون گواهی Authenticode است (وضعیت امضا بررسی و لاگ می‌شود)، Windows SmartScreen در اجرای دستی اول ممکن است هشدار دهد که می‌توانید پس از بررسی هش با زدن **More info → Run anyway** ادامه دهید. تغییرات کامل هر نسخه در [CHANGELOG.md](CHANGELOG.md) ثبت شده است.
+> **نکته:** آپدیتر داخلی اکنون پیش از دانلود و اجرای هر نسخه، امضای مستقل **RSA-3072 / SHA-256** (`SHA256SUMS.txt.sig`) را با کلید عمومی پین‌شده داخل برنامه راستی‌آزمایی می‌کند و سپس هش `SHA256SUMS.txt` را می‌سنجد؛ بنابراین برای **کاربران فعلی** که از آپدیتر داخلی استفاده می‌کنند، حتی در صورت نفوذ به مخزن یا CI، آپدیت جعلی مسدود می‌شود (دانلودهای دستی جدید یا بیلد از مخزن آسیب‌دیده همچنان نیازمند اعتماد به سورس/CI هستند). با این حال چون فایل اجرایی فعلاً بدون گواهی Authenticode است (وضعیت امضا بررسی و لاگ می‌شود)، Windows SmartScreen در اجرای دستی اول ممکن است هشدار دهد که می‌توانید پس از بررسی هش با زدن **More info → Run anyway** ادامه دهید. نصاب `Setup.exe` برای ویندوز **x64/ARM64** (`x64compatible`) است. تغییرات کامل هر نسخه در [CHANGELOG.md](CHANGELOG.md) ثبت شده است.
 
 ---
 
@@ -180,8 +180,8 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 # اجرای تست‌های خودکار (بدون دست زدن به داده‌های واقعی کاربر)
 powershell -ExecutionPolicy Bypass -File tests/RunTests.ps1
 
-# تولید هم‌زمان فایل نصبی (Setup.exe)، پرتابل، SHA256SUMS.txt و امضای آفلاین SHA256SUMS.txt.sig
-powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.22.0 -Sign
+# تولید هم‌زمان فایل نصبی (Setup.exe)، پرتابل و SHA256SUMS.txt (سوییچ -Sign فقط برای منتشرکنندهٔ دارای کلید خصوصی است)
+powershell -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Version 1.22.1
 
 # (اختیاری) بازتولید آیکون اختصاصی assets/app.ico
 powershell -ExecutionPolicy Bypass -File scripts/generate-icon.ps1

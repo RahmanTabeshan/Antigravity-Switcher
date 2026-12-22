@@ -25,13 +25,51 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 
 New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
 
+# Remove stale installer/checksums/signature BEFORE replacing release binaries so a failed rebuild never leaves mismatched metadata
+$sumsPath = Join-Path $releaseDir 'SHA256SUMS.txt'
+$sigPath = $sumsPath + '.sig'
+$setupExe = Join-Path $releaseDir "Antigravity-Switcher-Setup-$Version.exe"
+if (Test-Path -LiteralPath $sigPath) { Remove-Item -LiteralPath $sigPath -Force }
+if (Test-Path -LiteralPath $sumsPath) { Remove-Item -LiteralPath $sumsPath -Force }
+if (Test-Path -LiteralPath $setupExe) { Remove-Item -LiteralPath $setupExe -Force }
+
 # Portable binary
 $builtExe = Join-Path $root 'Antigravity Switcher.exe'
 $portableExe = Join-Path $releaseDir "Antigravity-Switcher-Portable-$Version.exe"
 Copy-Item -LiteralPath $builtExe -Destination $portableExe -Force
 Write-Host "Portable: $portableExe ($((Get-Item -LiteralPath $portableExe).Length) bytes)"
 
-# Locate Inno Setup compiler
+function Get-InnoSetupVersion([string]$IsccPath) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $IsccPath
+    $psi.Arguments = '/O- -'
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $p.StandardInput.WriteLine('#pragma message "ISVER=" + Str(VER)')
+        $p.StandardInput.Close()
+        $out = $p.StandardOutput.ReadToEnd() + "`n" + $p.StandardError.ReadToEnd()
+        $p.WaitForExit(10000) | Out-Null
+        if ($out -match 'ISVER=(\d+)') {
+            $v = [int64]$Matches[1]
+            $maj = ($v -shr 24) -band 0xFF
+            $min = ($v -shr 16) -band 0xFF
+            return [version]"$maj.$min"
+        }
+        if ($out -match 'Inno Setup\s+(\d+\.\d+)') {
+            return [version]$Matches[1]
+        }
+    } finally {
+        $p.Dispose()
+    }
+    return $null
+}
+
+# Locate Inno Setup compiler (>= 6.3 required for x64compatible)
 $isccCandidates = @(
     (Get-Command 'iscc' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
     "${env:LOCALAPPDATA}\Programs\Inno Setup 6\ISCC.exe",
@@ -42,6 +80,10 @@ $isccCandidates = @(
 $iscc = $isccCandidates | Select-Object -First 1
 if (-not $iscc) {
     throw "Inno Setup (ISCC.exe) not found. Install it with: winget install JRSoftware.InnoSetup"
+}
+$parsedIscc = Get-InnoSetupVersion $iscc
+if ($null -ne $parsedIscc -and $parsedIscc -lt [version]'6.3') {
+    throw "Inno Setup $parsedIscc is older than 6.3 (required for x64compatible)."
 }
 
 Write-Host "=== 2. Building Windows Installer with Inno Setup ==="
@@ -63,13 +105,13 @@ foreach ($f in @($setupExe, $portableExe)) {
     $name = Split-Path -Leaf $f
     $checksumLines += "$hash  $name"
 }
-$sumsPath = Join-Path $releaseDir 'SHA256SUMS.txt'
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllLines($sumsPath, [string[]]$checksumLines, $utf8NoBom)
+$expectedContent = ($checksumLines -join "`n") + "`n"
+[System.IO.File]::WriteAllText($sumsPath, $expectedContent, $utf8NoBom)
 
 # Verify the written checksum file (guards against zeroed/partial writes on some hosts)
-$writtenLines = [System.IO.File]::ReadAllLines($sumsPath, $utf8NoBom)
-if ($writtenLines.Count -ne $checksumLines.Count -or (($writtenLines -join "`n") -ne ($checksumLines -join "`n"))) {
+$writtenContent = [System.IO.File]::ReadAllText($sumsPath, $utf8NoBom)
+if ($writtenContent -ne $expectedContent) {
     throw "SHA256SUMS.txt verification failed after writing: content does not match computed hashes."
 }
 Get-Content -LiteralPath $sumsPath | ForEach-Object { Write-Host "  $_" }

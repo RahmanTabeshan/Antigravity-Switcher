@@ -3,6 +3,24 @@
 All notable changes to **Antigravity Switcher** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.22.1] - 2026-12-22
+
+### Security
+- **ترتیب ایمن Rollback و پایداری ژورنال سوییچ (`src/Program.cs`، `src/ProfileStore.cs`، `src/CredentialVault.cs`):**
+  - بازطراحی rollback در `PerformSwitch`: حفظ `switch.pending.dpapi` تا پس از اجرای موفق `Launcher.LaunchProfile`، بررسی و برگرداندن `profiles.json` **پیش از** بازگردانی `CredMan`، و جلوگیری از بازنویسی `profiles.json` سالم با `.bak` کهنه از طریق `RollbackFromBackup(expectedActiveProfileId)`.
+  - افزودن envelope `AGYSJ1` (`previousActiveId` + `targetId`)، تعویق بازیابی هنگام ناسازگاری `ActiveProfileId` یا ناقص‌بودن متادیتا، توقف `Load()` در `Main` تا بازیابی کامل ژورنال‌ها، و fail-closed کردن بررسی/حذف ژورنال‌ها به‌جای `File.Exists`.
+  - مسدودسازی استفادهٔ مجدد از پوشه‌های یتیم در `profiles\` هنگام افزودن اکانت جدید (`ProfileSlotOccupied` همراه با سقف ۱۰۰۰۰ تلاش و پرتاب خطای ACL/IO)، محدودسازی مجدد ID پس از پسوند تکراری در `Normalize` به ۶۴ کاراکتر، fallback به JSON فشرده هنگام عبور `PrettyPrintJson` از سقف ۸ MB، و رد ورودی `null`/خالی در `ApplyLiveCredentials` پیش از هر تغییر در `CredMan`.
+- **ایزوله‌سازی پردازه و امضای آپدیت (`src/NativeProcess.cs`، `src/UpdateChecker.cs`، `scripts/init-signing-key.ps1`، `scripts/sign-release.ps1`، `.gitignore`):**
+  - استفاده از `CREATE_SUSPENDED` + Job Object + `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (`STARTUPINFOEXW`) + `SafeKernelHandle` با `DangerousAddRef`/`DangerousRelease` و `PipeSpawnLock`؛ ترتیب صحیح `DeleteProcThreadAttributeList` پیش از `handleListPin.Free()`.
+  - اصلاح پرچم اشتباه `0x10` (`WTD_REVOCATION_CHECK_NONE`) به `0x1000` (`WTD_CACHE_ONLY_URL_RETRIEVAL`) در `WinVerifyTrust`، بررسی کامل `Assert-NoReparsePointInAncestors`، regex عددی ASCII برای `tag_name`، `Get-AgySha256` سازگار با PS 2.0 (`$fs.Close()`/`$sha.Clear()`) و `Test-HasReparsePoint` در اسکریپت جایگزینی پرتابل.
+  - ایجاد فایل کلید و `.bak` با DACL اتمیک و `FileMode.CreateNew`، اعتبارسنجی مسیرهای reparse point پیش از ساخت پوشه و بررسی `$ChecksumsPath`، استفاده از `CreateEphemeralKey`، پاک‌سازی `.bak` ناقص و گسترش `.gitignore` (`*.private.xml*`، `*-private.xml*`، `*.xml.bak.*`).
+
+### Fixed
+- **سهمیه، `ProcessGuard` و `LanguageServerQuota`:** افزودن `out bool enumerationFailed` به `CloseAntigravityGracefully` و استفاده از آخرین وضعیت `poll`؛ توقف سریع `ExecuteQuotaSwap` روی شکست `beforeStatOk` و تشخیص `1601-01-01Z` (`FILETIME 0`) در `TryGetDefaultAppStorageWriteTimeUtc`؛ ست‌کردن `skipFallback` هنگام `fatalSwapFailure`؛ fail-closed روی فلگ‌های `--user-data-dir` تکراری/کوتیشن‌شده/نسبی و `CommandLine` خالی/whitespace؛ تطبیق دقیق مالک اعتبارنامه در `TrySaveRefreshedLiveVault`؛ صفرکردن قطعی `loadedTargetEntries` در `finally`؛ و رفع پیمایش بازگشتی `.gemini` در `CleanupStaleQuotaTempDirs`.
+- **رابط کاربری (`src/MainForm.cs`، `src/Dialogs.cs`، `src/AccountCard.cs`، `src/Theme.cs`):** رفع گیرکردن دائمی `_pendingAppearanceApply` پس از بستن مودال، بازساخت کامل منوی tray با `RecreateTrayMenu()` پس از بسته‌شدن آن، `UseMnemonic = false` / `NoPrefix` روی متن‌های پویا و `MeasureText`، `volatile bool _closing` در `UpdateDialog` و برش امن surrogate در `MaskEmail` و یادداشت‌های انتشار.
+- **پلاگین MCP، اسکریپت‌های بیلد و CI (`plugin/mcp_server.js`، `scripts/build-release.ps1`، `.github/workflows/ci.yml`):** رفع قفل‌شدن دائمی `syncAllInFlight`، فلاش `StringDecoder` در `runSetLanguageCli`، رفع حلقهٔ بی‌نهایت احتمالی در `logSwitchEvent`، بافر `O(N)` روی `stdin` و تخلیهٔ `stdout` پیش از خروج، `fs.realpathSync.native`، افزودن `form-action 'none'` به CSP، و اصلاح تشخیص نسخهٔ `ISCC.exe` (که `FileVersionInfo` را `0.0.0.0` گزارش می‌دهد) با کوئری مستقیم ماکروی `VER` کامپایلر به همراه `choco upgrade innosetup` و بررسی دینامیک BOM/پارس PS 5.1 در CI.
+- **تست‌ها:** افزودن تست‌های رگرسیون `Cycle2.HardeningRegressions` و بررسی‌های `id: null` / `-32600` / `-32700` / `sync_all_no_latch` / پاک‌سازی `.rot.*.tmp` در `tests/RunTests.ps1` — مجموعاً **۵۰ تست C# PASS**.
+
 ## [1.22.0] - 2026-12-22
 
 ### Security

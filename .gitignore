@@ -14,6 +14,9 @@ profiles/
 *.tmp
 *.log
 profiles.json
+profiles.json.corrupt.*
+templs.pids
+quotaswap.marker
 launcher-config.json
 
 # OS / editor files
@@ -25,8 +28,9 @@ desktop.ini
 .workbuddy-ai/
 
 # Release signing private keys (NEVER commit)
-*.private.xml
-*-private.xml
+*.private.xml*
+*-private.xml*
+*.xml.bak.*
 release-signing-private*
 *.pfx
 *.p12

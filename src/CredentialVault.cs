@@ -24,17 +24,25 @@ namespace AntigravitySwitcher
     internal static class CredentialVault
     {
         private const uint CRED_TYPE_GENERIC = 1;
+        private const uint CRED_PERSIST_SESSION = 1;
         private const uint CRED_PERSIST_LOCAL_MACHINE = 2;
         private const uint CRED_PERSIST_ENTERPRISE = 3;
         private const int ERROR_NOT_FOUND = 1168;
+        private const long MaxVaultFileBytes = 8L * 1024L * 1024L;
+        private const int MaxBlobBytes = 4 * 1024 * 1024;
         private static readonly byte[] VaultMagic = Encoding.ASCII.GetBytes("AGYCV1");
         private static readonly byte[] VaultEntropy = Encoding.UTF8.GetBytes("AntigravitySwitcher.CredentialVault.v1");
 
-        public static readonly string[] ManagedTargets = new string[]
+        private static readonly string[] ManagedTargetsList = new string[]
         {
             "gemini:antigravity",
             "gemini:antigravity-unified"
         };
+
+        public static string[] ManagedTargets
+        {
+            get { return (string[])ManagedTargetsList.Clone(); }
+        }
 
         public static string GetVaultFilePath(string profileDir)
         {
@@ -67,22 +75,39 @@ namespace AntigravitySwitcher
 
         public static void ApplyLiveCredentials(List<CredentialEntry> entries)
         {
+            // Pre-validate ALL entries before issuing any CredWriteW/CredDeleteW calls
+            var validated = new List<CredentialEntry>();
             var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (entries != null)
             {
                 foreach (CredentialEntry entry in entries)
                 {
-                    if (entry == null || string.IsNullOrWhiteSpace(entry.TargetName)) continue;
+                    if (entry == null || string.IsNullOrWhiteSpace(entry.TargetName))
+                    {
+                        throw new InvalidOperationException("Credential snapshot contains a null or empty target name.");
+                    }
                     if (!IsManagedTarget(entry.TargetName))
                     {
                         throw new InvalidOperationException("Refusing to write unmanaged credential target.");
                     }
-                    WriteGenericCredential(entry);
-                    present.Add(entry.TargetName);
+                    if (!present.Add(entry.TargetName))
+                    {
+                        throw new InvalidOperationException("Duplicate credential target in snapshot.");
+                    }
+                    if (entry.Blob != null && entry.Blob.Length > MaxBlobBytes)
+                    {
+                        throw new InvalidOperationException("Credential blob exceeds maximum allowed size.");
+                    }
+                    validated.Add(entry);
                 }
             }
 
-            foreach (string target in ManagedTargets)
+            foreach (CredentialEntry entry in validated)
+            {
+                WriteGenericCredential(entry);
+            }
+
+            foreach (string target in ManagedTargetsList)
             {
                 if (!present.Contains(target))
                 {
@@ -110,9 +135,6 @@ namespace AntigravitySwitcher
         /// </summary>
         internal static void SaveSnapshotFileAtomic(string filePath, List<CredentialEntry> entries, string backupPath = null)
         {
-            string dir = Path.GetDirectoryName(filePath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
             List<CredentialEntry> safeEntries = entries ?? new List<CredentialEntry>();
             byte[] plaintext = SerializeEntries(safeEntries);
             byte[] encrypted;
@@ -124,9 +146,205 @@ namespace AntigravitySwitcher
             {
                 Array.Clear(plaintext, 0, plaintext.Length);
             }
+            WriteEncryptedAtomic(filePath, encrypted, backupPath);
+        }
 
+        private static bool IsExistingVaultReadable(string path)
+        {
+            try
+            {
+                List<CredentialEntry> existing = ReadAndDecryptVault(path);
+                ClearEntriesInMemory(existing);
+                return true;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            catch (IOException) { throw; }
+            catch (UnauthorizedAccessException) { throw; }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void WriteBackupAtomic(byte[] encrypted, string backupPath)
+        {
+            string bakTmp = backupPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var fs = new FileStream(bakTmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    fs.Write(encrypted, 0, encrypted.Length);
+                    fs.Flush(true);
+                }
+                if (File.Exists(backupPath)) File.Replace(bakTmp, backupPath, null, true);
+                else File.Move(bakTmp, backupPath);
+            }
+            catch
+            {
+                try { if (File.Exists(bakTmp)) File.Delete(bakTmp); } catch { }
+            }
+        }
+
+        internal static List<CredentialEntry> LoadSnapshotFile(string filePath)
+        {
+            return ReadAndDecryptVaultWithRetry(filePath);
+        }
+
+        private static readonly byte[] SwitchJournalMagic = Encoding.ASCII.GetBytes("AGYSJ1");
+
+        internal static void SaveSwitchJournalAtomic(string filePath, string previousActiveId, string targetId, List<CredentialEntry> entries)
+        {
+            List<CredentialEntry> safeEntries = entries ?? new List<CredentialEntry>();
+            byte[] payloadBytes = SerializeEntries(safeEntries);
+            byte[] envelope;
+            try
+            {
+                using (var ms = new MemoryStream(payloadBytes.Length + 256))
+                using (var bw = new BinaryWriter(ms, Encoding.UTF8))
+                {
+                    try
+                    {
+                        bw.Write(SwitchJournalMagic);
+                        bw.Write((int)1);
+                        bw.Write(previousActiveId ?? "");
+                        bw.Write(targetId ?? "");
+                        bw.Write(payloadBytes.Length);
+                        bw.Write(payloadBytes);
+                        bw.Flush();
+                        envelope = ms.ToArray();
+                    }
+                    finally
+                    {
+                        try { byte[] b = ms.GetBuffer(); Array.Clear(b, 0, b.Length); } catch { }
+                    }
+                }
+            }
+            finally
+            {
+                Array.Clear(payloadBytes, 0, payloadBytes.Length);
+            }
+
+            byte[] encrypted;
+            try
+            {
+                encrypted = ProtectedData.Protect(envelope, VaultEntropy, DataProtectionScope.CurrentUser);
+            }
+            finally
+            {
+                Array.Clear(envelope, 0, envelope.Length);
+            }
+
+            WriteEncryptedAtomic(filePath, encrypted, null);
+        }
+
+        internal static bool LoadSwitchJournal(string filePath, out string previousActiveId, out string targetId, out List<CredentialEntry> entries)
+        {
+            previousActiveId = "";
+            targetId = "";
+            entries = null;
+
+            byte[] encrypted = ReadFileCappedWithRetry(filePath);
+            byte[] plaintext = null;
+            try
+            {
+                plaintext = ProtectedData.Unprotect(encrypted, VaultEntropy, DataProtectionScope.CurrentUser);
+                bool isEnvelope = plaintext.Length >= SwitchJournalMagic.Length;
+                if (isEnvelope)
+                {
+                    for (int i = 0; i < SwitchJournalMagic.Length; i++)
+                    {
+                        if (plaintext[i] != SwitchJournalMagic[i]) { isEnvelope = false; break; }
+                    }
+                }
+                if (!isEnvelope)
+                {
+                    // Legacy v1.21-v1.22 raw AGYCV1 switch journal compatibility
+                    entries = DeserializeEntries(plaintext);
+                    return false;
+                }
+                using (var ms = new MemoryStream(plaintext))
+                using (var br = new BinaryReader(ms, Encoding.UTF8))
+                {
+                    br.ReadBytes(SwitchJournalMagic.Length);
+                    int ver = br.ReadInt32();
+                    if (ver != 1) throw new InvalidDataException("Unsupported switch journal version: " + ver);
+                    previousActiveId = br.ReadString();
+                    targetId = br.ReadString();
+                    int payloadLen = br.ReadInt32();
+                    long remaining = ms.Length - ms.Position;
+                    if (payloadLen < 0 || payloadLen > MaxVaultFileBytes || payloadLen > remaining)
+                        throw new InvalidDataException("Invalid switch journal payload length.");
+                    byte[] payload = br.ReadBytes(payloadLen);
+                    try
+                    {
+                        if (payload.Length != payloadLen || ms.Position != ms.Length)
+                            throw new InvalidDataException("Corrupt switch journal envelope.");
+                        entries = DeserializeEntries(payload);
+                    }
+                    finally
+                    {
+                        Array.Clear(payload, 0, payload.Length);
+                    }
+                }
+                return true;
+            }
+            finally
+            {
+                if (plaintext != null) Array.Clear(plaintext, 0, plaintext.Length);
+                Array.Clear(encrypted, 0, encrypted.Length);
+            }
+        }
+
+        private static byte[] ReadFileCappedWithRetry(string path)
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        if (fs.Length > MaxVaultFileBytes)
+                            throw new InvalidDataException("Vault file exceeds maximum allowed size.");
+                        int len = (int)fs.Length;
+                        byte[] buf = new byte[len];
+                        int offset = 0;
+                        while (offset < len)
+                        {
+                            int read = fs.Read(buf, offset, len - offset);
+                            if (read <= 0) break;
+                            offset += read;
+                        }
+                        if (offset != len)
+                        {
+                            Array.Clear(buf, 0, buf.Length);
+                            throw new EndOfStreamException("Vault file could not be read completely.");
+                        }
+                        return buf;
+                    }
+                }
+                catch (FileNotFoundException) { throw; }
+                catch (DirectoryNotFoundException) { throw; }
+                catch (IOException)
+                {
+                    if (attempt < 2) { System.Threading.Thread.Sleep(50 * (attempt + 1)); continue; }
+                    throw;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt < 2) { System.Threading.Thread.Sleep(50 * (attempt + 1)); continue; }
+                    throw;
+                }
+            }
+            throw new IOException("Could not read file after retries.");
+        }
+
+        private static void WriteEncryptedAtomic(string filePath, byte[] encrypted, string backupPath)
+        {
+            string dir = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             string tempPath = filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-
+            bool mainCommitted = false;
             try
             {
                 using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -134,23 +352,51 @@ namespace AntigravitySwitcher
                     fs.Write(encrypted, 0, encrypted.Length);
                     fs.Flush(true);
                 }
-
-                if (File.Exists(filePath))
+                bool backupWritable = !string.IsNullOrEmpty(backupPath);
+                int attempts = 0;
+                while (true)
                 {
-                    File.Replace(tempPath, filePath, backupPath, true);
-                }
-                else
-                {
-                    File.Move(tempPath, filePath);
-                    if (!string.IsNullOrEmpty(backupPath))
+                    try
                     {
-                        File.Copy(filePath, backupPath, true);
+                        if (!mainCommitted)
+                        {
+                            if (File.Exists(filePath))
+                            {
+                                bool replaceBackup = backupWritable && IsExistingVaultReadable(filePath);
+                                File.Replace(tempPath, filePath, replaceBackup ? backupPath : null, true);
+                            }
+                            else
+                            {
+                                File.Move(tempPath, filePath);
+                            }
+                            mainCommitted = true;
+                        }
+                        if (backupWritable && !File.Exists(backupPath))
+                        {
+                            WriteBackupAtomic(encrypted, backupPath);
+                        }
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        attempts++;
+                        if (attempts >= 5) throw;
+                        System.Threading.Thread.Sleep(50 * attempts);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        attempts++;
+                        if (attempts >= 5) throw;
+                        System.Threading.Thread.Sleep(50 * attempts);
                     }
                 }
             }
             catch
             {
-                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                if (!mainCommitted)
+                {
+                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                }
                 throw;
             }
             finally
@@ -159,14 +405,10 @@ namespace AntigravitySwitcher
             }
         }
 
-        internal static List<CredentialEntry> LoadSnapshotFile(string filePath)
-        {
-            return ReadAndDecryptVault(filePath);
-        }
-
         /// <summary>
-        /// Loads encrypted vault for a profile. Returns null if no vault exists yet (new profile).
-        /// Throws if vault exists but cannot be decrypted from either main or backup file.
+        /// Loads encrypted vault for a profile. Returns null ONLY if neither main nor backup
+        /// vault file exists (FileNotFoundException / DirectoryNotFoundException).
+        /// Throws on ACL/IO errors or when existing vault files cannot be decrypted.
         /// </summary>
         public static List<CredentialEntry> LoadVault(string profileDir, out bool recoveredFromBackup)
         {
@@ -174,39 +416,79 @@ namespace AntigravitySwitcher
             string vaultPath = GetVaultFilePath(profileDir);
             string backupPath = GetVaultBackupPath(profileDir);
 
-            if (!File.Exists(vaultPath) && !File.Exists(backupPath))
+            bool mainMissing = false;
+            Exception mainError = null;
+            try
+            {
+                return ReadAndDecryptVaultWithRetry(vaultPath);
+            }
+            catch (FileNotFoundException)
+            {
+                mainMissing = true;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                mainMissing = true;
+            }
+            catch (Exception ex)
+            {
+                mainError = ex;
+            }
+
+            bool backupMissing = false;
+            Exception backupError = null;
+            try
+            {
+                List<CredentialEntry> entries = ReadAndDecryptVaultWithRetry(backupPath);
+                recoveredFromBackup = true;
+                return entries;
+            }
+            catch (FileNotFoundException)
+            {
+                backupMissing = true;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                backupMissing = true;
+            }
+            catch (Exception ex)
+            {
+                backupError = ex;
+            }
+
+            if (mainMissing && backupMissing)
             {
                 return null;
             }
 
-            Exception lastError = null;
-            if (File.Exists(vaultPath))
+            throw new InvalidDataException(
+                I18n.T("خواندن فایل نشست رمزگذاری‌شدهٔ پروفایل ناموفق بود.", "Failed to read the profile's encrypted session vault."),
+                mainError ?? backupError
+            );
+        }
+
+        private static List<CredentialEntry> ReadAndDecryptVaultWithRetry(string path)
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
             {
                 try
                 {
-                    return ReadAndDecryptVault(vaultPath);
+                    return ReadAndDecryptVault(path);
                 }
-                catch (Exception ex)
+                catch (FileNotFoundException) { throw; }
+                catch (DirectoryNotFoundException) { throw; }
+                catch (IOException)
                 {
-                    lastError = ex;
+                    if (attempt < 2) { System.Threading.Thread.Sleep(50 * (attempt + 1)); continue; }
+                    throw;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt < 2) { System.Threading.Thread.Sleep(50 * (attempt + 1)); continue; }
+                    throw;
                 }
             }
-
-            if (File.Exists(backupPath))
-            {
-                try
-                {
-                    List<CredentialEntry> entries = ReadAndDecryptVault(backupPath);
-                    recoveredFromBackup = true;
-                    return entries;
-                }
-                catch (Exception ex)
-                {
-                    lastError = ex;
-                }
-            }
-
-            throw new InvalidDataException(I18n.T("خواندن فایل نشست رمزگذاری‌شدهٔ پروفایل ناموفق بود.", "Failed to read the profile's encrypted session vault."), lastError);
+            throw new IOException("Could not read vault file after retries.");
         }
 
         public static void ClearEntriesInMemory(List<CredentialEntry> entries)
@@ -223,22 +505,42 @@ namespace AntigravitySwitcher
 
         private static List<CredentialEntry> ReadAndDecryptVault(string path)
         {
-            byte[] encrypted = File.ReadAllBytes(path);
-            byte[] plaintext = ProtectedData.Unprotect(encrypted, VaultEntropy, DataProtectionScope.CurrentUser);
+            byte[] encrypted;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (fs.Length > MaxVaultFileBytes)
+                    throw new InvalidDataException("Vault file exceeds maximum allowed size.");
+                int len = (int)fs.Length;
+                encrypted = new byte[len];
+                int offset = 0;
+                while (offset < len)
+                {
+                    int read = fs.Read(encrypted, offset, len - offset);
+                    if (read <= 0) break;
+                    offset += read;
+                }
+                if (offset != len)
+                {
+                    Array.Clear(encrypted, 0, encrypted.Length);
+                    throw new EndOfStreamException("Vault file could not be read completely.");
+                }
+            }
+            byte[] plaintext = null;
             try
             {
+                plaintext = ProtectedData.Unprotect(encrypted, VaultEntropy, DataProtectionScope.CurrentUser);
                 return DeserializeEntries(plaintext);
             }
             finally
             {
-                Array.Clear(plaintext, 0, plaintext.Length);
+                if (plaintext != null) Array.Clear(plaintext, 0, plaintext.Length);
                 Array.Clear(encrypted, 0, encrypted.Length);
             }
         }
 
         private static byte[] SerializeEntries(List<CredentialEntry> entries)
         {
-            using (var ms = new MemoryStream())
+            using (var ms = new MemoryStream(4096))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8))
             {
                 try
@@ -295,6 +597,7 @@ namespace AntigravitySwitcher
                     throw new InvalidDataException("Invalid vault entry count.");
 
                 var list = new List<CredentialEntry>(count);
+                var seenTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 try
                 {
                     for (int i = 0; i < count; i++)
@@ -303,20 +606,28 @@ namespace AntigravitySwitcher
                         string user = br.ReadString();
                         uint persist = br.ReadUInt32();
                         int blobLen = br.ReadInt32();
-                        if (blobLen < 0 || blobLen > 4 * 1024 * 1024)
+                        if (blobLen < 0 || blobLen > MaxBlobBytes)
                             throw new InvalidDataException("Invalid blob length.");
                         byte[] blob = blobLen > 0 ? br.ReadBytes(blobLen) : new byte[0];
                         if (blob.Length != blobLen)
                             throw new EndOfStreamException("Truncated vault entry blob.");
 
-                        // Safety allowlist: only load managed Antigravity targets
+                        // Safety allowlist: only load managed Antigravity targets (no duplicates)
                         if (IsManagedTarget(target))
                         {
+                            if (!seenTargets.Add(target))
+                            {
+                                Array.Clear(blob, 0, blob.Length);
+                                throw new InvalidDataException("Duplicate managed target in vault.");
+                            }
+                            uint normalizedPersist = (persist == CRED_PERSIST_SESSION || persist == CRED_PERSIST_LOCAL_MACHINE || persist == CRED_PERSIST_ENTERPRISE)
+                                ? persist
+                                : CRED_PERSIST_LOCAL_MACHINE;
                             list.Add(new CredentialEntry
                             {
                                 TargetName = target,
                                 UserName = user,
-                                Persist = persist == 0 ? CRED_PERSIST_LOCAL_MACHINE : persist,
+                                Persist = normalizedPersist,
                                 Blob = blob
                             });
                         }
@@ -325,6 +636,8 @@ namespace AntigravitySwitcher
                             Array.Clear(blob, 0, blob.Length);
                         }
                     }
+                    if (ms.Position != ms.Length)
+                        throw new InvalidDataException("Unexpected trailing bytes in vault.");
                     return list;
                 }
                 catch
@@ -338,7 +651,7 @@ namespace AntigravitySwitcher
         private static bool IsManagedTarget(string target)
         {
             if (string.IsNullOrWhiteSpace(target)) return false;
-            foreach (string allowed in ManagedTargets)
+            foreach (string allowed in ManagedTargetsList)
             {
                 if (string.Equals(allowed, target, StringComparison.OrdinalIgnoreCase))
                     return true;
@@ -362,17 +675,25 @@ namespace AntigravitySwitcher
             try
             {
                 CREDENTIAL cred = (CREDENTIAL)Marshal.PtrToStructure(credPtr, typeof(CREDENTIAL));
+                if (cred.CredentialBlobSize > (uint)MaxBlobBytes)
+                    throw new InvalidDataException("Credential blob exceeds maximum allowed size.");
+                if (cred.CredentialBlobSize > 0 && cred.CredentialBlob == IntPtr.Zero)
+                    throw new InvalidDataException("Credential blob pointer is null.");
                 byte[] blob = new byte[cred.CredentialBlobSize];
-                if (cred.CredentialBlobSize > 0 && cred.CredentialBlob != IntPtr.Zero)
+                if (cred.CredentialBlobSize > 0)
                 {
                     Marshal.Copy(cred.CredentialBlob, blob, 0, (int)cred.CredentialBlobSize);
                 }
+
+                uint persist = (cred.Persist == CRED_PERSIST_SESSION || cred.Persist == CRED_PERSIST_LOCAL_MACHINE || cred.Persist == CRED_PERSIST_ENTERPRISE)
+                    ? cred.Persist
+                    : CRED_PERSIST_LOCAL_MACHINE;
 
                 return new CredentialEntry
                 {
                     TargetName = cred.TargetName ?? targetName,
                     UserName = cred.UserName ?? "",
-                    Persist = cred.Persist == 0 ? CRED_PERSIST_LOCAL_MACHINE : cred.Persist,
+                    Persist = persist,
                     Blob = blob
                 };
             }
@@ -395,7 +716,7 @@ namespace AntigravitySwitcher
                 }
 
                 uint persist = entry.Persist;
-                if (persist != CRED_PERSIST_LOCAL_MACHINE && persist != CRED_PERSIST_ENTERPRISE)
+                if (persist != CRED_PERSIST_SESSION && persist != CRED_PERSIST_LOCAL_MACHINE && persist != CRED_PERSIST_ENTERPRISE)
                 {
                     persist = CRED_PERSIST_LOCAL_MACHINE;
                 }
@@ -437,7 +758,6 @@ namespace AntigravitySwitcher
 
         private static void DeleteGenericCredential(string targetName)
         {
-            const int ERROR_NOT_FOUND = 1168;
             if (!CredDeleteW(targetName, CRED_TYPE_GENERIC, 0))
             {
                 int err = Marshal.GetLastWin32Error();

@@ -46,7 +46,8 @@ namespace AntigravitySwitcher
                     "To install the Antigravity plugin, the executable must be named \"Antigravity Switcher.exe\"."
                 ));
             }
-            if (Directory.Exists(pluginDir) && ProfileStore.ContainsReparsePoint(pluginDir))
+            if (ProfileStore.ContainsReparsePointInAncestors(pluginDir) ||
+                (Directory.Exists(pluginDir) && ProfileStore.ContainsReparsePoint(pluginDir)))
             {
                 throw new InvalidOperationException("Refusing to write into a symbolic link or junction plugin directory.");
             }
@@ -58,8 +59,7 @@ namespace AntigravitySwitcher
             Directory.CreateDirectory(assetsDir);
             Directory.CreateDirectory(skillDir);
 
-            // 1. Copy embedded plugin resources (standalone even if .exe is moved)
-            WriteEmbeddedResource("plugin.plugin.json", Path.Combine(pluginDir, "plugin.json"));
+            // 1. Copy embedded plugin resources (write plugin.json LAST so IsInstalled() only turns true on complete install)
             WriteEmbeddedResource("plugin.logo.svg", Path.Combine(assetsDir, "logo.svg"));
             WriteEmbeddedResource("plugin.mcp_server.js", Path.Combine(pluginDir, "mcp_server.js"));
             WriteEmbeddedResource("plugin.SKILL.md", Path.Combine(skillDir, "SKILL.md"));
@@ -85,6 +85,9 @@ namespace AntigravitySwitcher
                 "  \"switcherExePath\": " + serializer.Serialize(exeNormalized) + "\n" +
                 "}\n";
             WriteUtf8NoBomAtomic(Path.Combine(pluginDir, "launcher-config.json"), launcherCfg);
+
+            // 4. Write plugin.json last as commit marker
+            WriteEmbeddedResource("plugin.plugin.json", Path.Combine(pluginDir, "plugin.json"));
         }
 
         public static void Uninstall()
@@ -113,7 +116,7 @@ namespace AntigravitySwitcher
             {
                 throw new InvalidOperationException("Unexpected plugin directory path.");
             }
-            if (ProfileStore.ContainsReparsePoint(fullTarget))
+            if (ProfileStore.ContainsReparsePointInAncestors(fullTarget) || ProfileStore.ContainsReparsePoint(fullTarget))
             {
                 throw new InvalidOperationException("Refusing to delete a symbolic link or junction plugin directory.");
             }
@@ -165,6 +168,11 @@ namespace AntigravitySwitcher
                         break;
                     }
                     catch (IOException)
+                    {
+                        if (attempt >= 4) throw;
+                        System.Threading.Thread.Sleep(50 * (attempt + 1));
+                    }
+                    catch (UnauthorizedAccessException)
                     {
                         if (attempt >= 4) throw;
                         System.Threading.Thread.Sleep(50 * (attempt + 1));

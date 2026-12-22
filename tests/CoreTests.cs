@@ -82,6 +82,7 @@ namespace AntigravitySwitcherTests
                 Run("I18n.NormalizeAndLabels", TestI18n);
                 Run("Theme.ModesMaskAndDates", TestThemeHelpers);
                 Run("PluginInstaller.PathShapeAndTempLifecycle", delegate { TestPluginInstallerPathAndLifecycle(tempRoot); });
+                Run("Cycle2.HardeningRegressions", delegate { TestCycle2Regressions(tempRoot); });
             }
             finally
             {
@@ -935,6 +936,11 @@ namespace AntigravitySwitcherTests
             Assert(script.Contains("O''Brien"), "Single quotes must be escaped in PowerShell script");
             Assert(script.Contains("$ErrorActionPreference = 'Stop'"), "Self-replace script must fail fast with Stop");
             Assert(script.Contains(".old"), "Script must keep .old backup for rollback");
+            string envScript = UpdateChecker.BuildPortableReplaceScriptFromEnv();
+            Assert(envScript.Contains("$env:AGY_UPD_SHA256") && envScript.Contains("$hashOk = $false"), "Production env self-replace script must fail closed on missing hash");
+            Assert(envScript.Contains("Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $bak"), "Backup must only be removed when target exists");
+            string preErr;
+            Assert(UpdateChecker.ParseReleaseJson("{\"tag_name\":\"v9.9.9-rc.1\",\"prerelease\":false}", "1.0.0", out preErr) == null, "Prerelease suffix tag must be rejected even if prerelease=false");
             Assert(UpdateChecker.CanWriteToDirectory(dir), "Temp directory should be writable");
 
             AssertEqual("", UpdateChecker.SanitizeAssetFileName(@"..\..\Setup.exe"), "Asset filename with traversal must be rejected");
@@ -993,6 +999,8 @@ namespace AntigravitySwitcherTests
             Assert(!UpdateChecker.VerifyDetachedRsaSignature(sample, sigB64, privXml), "Private key XML must be rejected by verifier");
             Assert(!UpdateChecker.VerifyDetachedRsaSignature(sample, "not-base64!!!", pubXml), "Invalid base64 must be rejected");
             Assert(!UpdateChecker.VerifyDetachedRsaSignature(sample, "", pubXml), "Empty signature must be rejected");
+            string spacedSig = sigB64.Substring(0, 10) + " " + sigB64.Substring(10);
+            Assert(!UpdateChecker.VerifyDetachedRsaSignature(sample, spacedSig, pubXml), "Embedded whitespace in base64 signature must be rejected");
 
             string jsonWithSig = "{" +
                 "\"tag_name\":\"v2.0.0\"," +
@@ -1223,10 +1231,10 @@ namespace AntigravitySwitcherTests
             string isolatedDir = NewSubDir(root, "samematch-isolated");
             string otherDir = NewSubDir(root, "samematch-other");
             File.WriteAllText(Path.Combine(defaultDir, "app_storage.json"),
-                "{\"agy.onboarding.lastLoginUsername\":\"rtabshan33@gmail.com\",\"other\":\"x\"}",
+                "{\"agy.onboarding.lastLoginUsername\":\"alpha@example.com\",\"other\":\"x\"}",
                 new UTF8Encoding(false));
             File.WriteAllText(Path.Combine(isolatedDir, "app_storage.json"),
-                "{\"agy.onboarding.lastLoginUsername\":\"mark.rmn.7769@gmail.com\"}",
+                "{\"agy.onboarding.lastLoginUsername\":\"beta@example.com\"}",
                 new UTF8Encoding(false));
             // otherDir intentionally has no app_storage.json
 
@@ -1245,22 +1253,22 @@ namespace AntigravitySwitcherTests
             Assert(LanguageServerQuota.GetDataDirFromMainCommandLine("C:\\app\\Antigravity.exe --type=gpu-process", defaultDir) == null,
                 "Chromium child must not map to a data dir");
 
-            Assert(LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "rtabshan33@gmail.com"),
+            Assert(LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "alpha@example.com"),
                 "Running default instance signed in with the target e-mail must match");
-            Assert(LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "RTABSHAN33@GMAIL.COM"),
+            Assert(LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "ALPHA@EXAMPLE.COM"),
                 "E-mail match must be case-insensitive");
-            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "mark.rmn.7769@gmail.com"),
+            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "beta@example.com"),
                 "Different signed-in e-mail must not match");
             Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, ""),
                 "Empty target e-mail must never match");
-            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(null, defaultDir, "rtabshan33@gmail.com"),
+            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(null, defaultDir, "alpha@example.com"),
                 "Failed command-line query must not match");
-            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mainNoEmail, defaultDir, "rtabshan33@gmail.com"),
+            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mainNoEmail, defaultDir, "alpha@example.com"),
                 "Running instance without readable app_storage.json must not match");
 
             var mixed = new List<string>(mainDefault);
             mixed.Add(mainIsolated[0]);
-            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mixed, defaultDir, "rtabshan33@gmail.com"),
+            Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mixed, defaultDir, "alpha@example.com"),
                 "Mixed accounts across running instances must not match");
 
             // C1 regression test: poisoned default app_storage.json matching quotaswap.marker MUST NOT match!
@@ -1270,7 +1278,7 @@ namespace AntigravitySwitcherTests
             QuotaService.PersistQuotaSwapMarker(markerStore, writeUtc);
             try
             {
-                Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "rtabshan33@gmail.com", markerStore),
+                Assert(!LanguageServerQuota.AllRunningInstancesSignedInAs(mainDefault, defaultDir, "alpha@example.com", markerStore),
                     "Default app_storage.json matching quotaswap.marker must NEVER be trusted");
             }
             finally
@@ -1409,10 +1417,14 @@ namespace AntigravitySwitcherTests
 
         private static void TestNativeProcessEnvBlock()
         {
-            var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var overrides = new Dictionary<string, string>(StringComparer.Ordinal);
             overrides["AGY_TEST_KEY"] = "val1";
+            overrides["agy_test_key"] = "val2";
+            overrides["AGY_BAD\0KEY"] = "drop";
+            overrides["AGY_BAD_VAL"] = "bad\0val";
             string block = NativeProcess.BuildCleanEnvironmentBlockString(overrides);
-            Assert(block.Contains("AGY_TEST_KEY=val1\0"), "Override variable must appear in env block");
+            Assert(block.Contains("val2\0") && !block.Contains("val1\0"), "Case-duplicate override must deduplicate to one entry");
+            Assert(!block.Contains("AGY_BAD"), "Keys/values with embedded NUL must be dropped");
             Assert(block.EndsWith("\0\0"), "Windows Unicode env block must end with double NUL");
             AssertEqual("\"a b\\\"c\\\\\"", NativeProcess.QuoteArg("a b\"c\\"), "Win32 QuoteArg escaping mismatch");
         }
@@ -1454,6 +1466,29 @@ namespace AntigravitySwitcherTests
             SwitcherConfig cfg = store.LoadReadOnly(out warn);
             Assert(cfg != null && cfg.Profiles.Count == 1, "LoadReadOnly must return default config");
             Assert(!File.Exists(store.ConfigPath), "LoadReadOnly must never create profiles.json");
+
+            // Empty JSON object "{}" must be rejected as Corrupt and recover from backup
+            string emptyJsonDir = NewSubDir(root, "ps-empty-json");
+            var emptyStore = new ProfileStore(emptyJsonDir);
+            SwitcherConfig seed = emptyStore.Load(out warn);
+            emptyStore.AddProfile(seed, "SavedAcct", "", "#10B981");
+            emptyStore.SaveAtomic(seed); // ensures .bak has valid SavedAcct
+            File.WriteAllText(emptyStore.ConfigPath, "{}", new UTF8Encoding(false));
+            SwitcherConfig recovered = emptyStore.Load(out warn);
+            Assert(emptyStore.FindById(recovered, "savedacct") != null, "Empty {} profiles.json must trigger .bak recovery");
+
+            // Switch journal envelope metadata round-trip + legacy check
+            string sjPath = Path.Combine(roDir, "switch.pending.dpapi");
+            var snap = new List<CredentialEntry> { new CredentialEntry { TargetName = "gemini:antigravity-unified", UserName = "u", Persist = 2, Blob = new byte[] { 1, 2, 3 } } };
+            CredentialVault.SaveSwitchJournalAtomic(sjPath, "default", "acct-2", snap);
+            string prevOut, targetOut;
+            List<CredentialEntry> loaded;
+            Assert(CredentialVault.LoadSwitchJournal(sjPath, out prevOut, out targetOut, out loaded), "Envelope flag must be true");
+            AssertEqual("default", prevOut, "Switch journal previousActiveId mismatch");
+            AssertEqual("acct-2", targetOut, "Switch journal targetId mismatch");
+            Assert(loaded != null && loaded.Count == 1, "Switch journal entries mismatch");
+            CredentialVault.ClearEntriesInMemory(loaded);
+            File.Delete(sjPath);
         }
 
         private static void TestPluginInstallerPathAndLifecycle(string root)
@@ -1542,6 +1577,7 @@ namespace AntigravitySwitcherTests
             {
                 listener.Start();
                 int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                Console.Error.WriteLine("listening on random port at 1 for HTTPS");
                 Console.Error.WriteLine("listening on random port at " + port + " for HTTP");
                 Console.Error.Flush();
 
@@ -1656,10 +1692,121 @@ namespace AntigravitySwitcherTests
             QuotaSnapshot unauth = LanguageServerQuota.RunTempLanguageServerQuota(stubExe, "1.0.1", regRoot, geminiRoot, 10000, out err);
             Assert(unauth == null && (err ?? "").Contains("HTTP 401"), "Expected HTTP 401 error, got: " + (err ?? "null"));
             Assert(!File.Exists(regPath), "Temp PID registry must be cleaned up after HTTP 401");
+            Assert(Directory.GetDirectories(geminiRoot, "agy-quota-*").Length == 0, "Temp agy-quota dir must not remain after HTTP 401");
 
             QuotaSnapshot exited = LanguageServerQuota.RunTempLanguageServerQuota(stubExe, "1.0.2", regRoot, geminiRoot, 10000, out err);
             Assert(exited == null && (err ?? "").Contains("42"), "Expected exit code 42 error, got: " + (err ?? "null"));
             Assert(!File.Exists(regPath), "Temp PID registry must be cleaned up after early exit");
+            Assert(Directory.GetDirectories(geminiRoot, "agy-quota-*").Length == 0, "Temp agy-quota dir must not remain after early exit");
+        }
+
+        private static void TestCycle2Regressions(string root)
+        {
+            // 1. Orphaned profile directory must NOT be reused by AddBlankProfile or AddProfile
+            string storeDir = NewSubDir(root, "cycle2-orphan");
+            var store = new ProfileStore(storeDir);
+            string warn;
+            SwitcherConfig cfg = store.Load(out warn);
+            string orphanBlank = Path.Combine(store.ProfilesDir, "account-2");
+            Directory.CreateDirectory(orphanBlank);
+            File.WriteAllText(Path.Combine(orphanBlank, "app_storage.json"), "{\"agy.onboarding.lastLoginUsername\":\"stale@example.com\"}");
+            ProfileItem addedBlank = store.AddBlankProfile(cfg);
+            Assert(addedBlank.Id != "account-2", "AddBlankProfile must skip orphaned account-2 directory");
+
+            string orphanNamed = Path.Combine(store.ProfilesDir, "work");
+            Directory.CreateDirectory(orphanNamed);
+            ProfileItem addedNamed = store.AddProfile(cfg, "work", "", "#2563EB");
+            Assert(addedNamed.Id != "work", "AddProfile must skip orphaned work directory");
+
+            // 2. ApplyLiveCredentials must reject null and blank TargetName entries BEFORE touching CredMan
+            bool threwNull = false;
+            try { CredentialVault.ApplyLiveCredentials(new List<CredentialEntry> { null }); }
+            catch (InvalidOperationException) { threwNull = true; }
+            Assert(threwNull, "ApplyLiveCredentials must reject null entry");
+
+            bool threwBlank = false;
+            try { CredentialVault.ApplyLiveCredentials(new List<CredentialEntry> { new CredentialEntry { TargetName = "   " } }); }
+            catch (InvalidOperationException) { threwBlank = true; }
+            Assert(threwBlank, "ApplyLiveCredentials must reject blank TargetName entry");
+
+            // 3. RollbackFromBackup(expectedActiveProfileId) must reject stale backup with mismatched ActiveProfileId
+            string rbDir = NewSubDir(root, "cycle2-rb");
+            var rbStore = new ProfileStore(rbDir);
+            SwitcherConfig rbCfg = rbStore.Load(out warn);
+            rbCfg.Profiles.Add(new ProfileItem { Id = "acct-a", Name = "A" });
+            rbCfg.Profiles.Add(new ProfileItem { Id = "acct-b", Name = "B" });
+            rbCfg.Profiles.Add(new ProfileItem { Id = "acct-c", Name = "C" });
+            rbCfg.ActiveProfileId = "acct-c";
+            rbStore.SaveAtomic(rbCfg); // profiles.json = acct-c
+            rbCfg.ActiveProfileId = "acct-a";
+            rbStore.SaveAtomic(rbCfg); // .bak = acct-c, profiles.json = acct-a
+            Assert(!rbStore.RollbackFromBackup("acct-a"), "RollbackFromBackup must refuse backup whose ActiveProfileId != expected");
+            Assert(rbStore.TryReloadExisting().ActiveProfileId == "acct-a", "Refused rollback must leave profiles.json unchanged on acct-a");
+            Assert(rbStore.RollbackFromBackup("acct-c"), "RollbackFromBackup must succeed when backup matches expectedActiveProfileId");
+            Assert(rbStore.TryReloadExisting().ActiveProfileId == "acct-c", "Accepted rollback must restore acct-c on disk");
+
+            // 4. RecoverPendingSwitchUnderLock must defer when ActiveProfileId matches neither target nor previousActiveId
+            string sjDir = NewSubDir(root, "cycle2-sj");
+            var sjStore = new ProfileStore(sjDir);
+            SwitcherConfig sjCfg = sjStore.Load(out warn);
+            sjCfg.Profiles.Add(new ProfileItem { Id = "acct-a", Name = "A" });
+            sjCfg.Profiles.Add(new ProfileItem { Id = "acct-b", Name = "B" });
+            sjCfg.Profiles.Add(new ProfileItem { Id = "acct-c", Name = "C" });
+            sjCfg.ActiveProfileId = "acct-c";
+            sjStore.SaveAtomic(sjCfg);
+            string sjPath = Program.GetSwitchJournalPath(sjStore);
+            CredentialVault.SaveSwitchJournalAtomic(sjPath, "acct-a", "acct-b", new List<CredentialEntry>());
+            Assert(!Program.RecoverPendingSwitchUnderLock(sjStore), "Must defer recovery on ActiveProfileId mismatch (acct-c vs prev=acct-a, target=acct-b)");
+            Assert(File.Exists(sjPath), "Deferred switch journal must stay on disk");
+
+            sjCfg.ActiveProfileId = "acct-b";
+            sjStore.SaveAtomic(sjCfg);
+            Assert(Program.RecoverPendingSwitchUnderLock(sjStore), "Must clear committed journal when ActiveProfileId == targetId");
+            Assert(!File.Exists(sjPath), "Committed switch journal must be removed");
+
+            // 5. Duplicate/quoted/empty --user-data-dir & relative/drive-relative paths must fail closed
+            string validDir = NewSubDir(root, "cycle2-udd");
+            string dupCmd = "\"C:\\Apps\\Antigravity\\Antigravity.exe\" --user-data-dir=\"" + validDir + "\" --user-data-dir=\"" + validDir + "\"";
+            Assert(LanguageServerQuota.DoesCommandLinesUseProfile(new[] { dupCmd }, validDir, false) == false, "Duplicate --user-data-dir must be rejected");
+            Assert(LanguageServerQuota.GetDataDirFromMainCommandLine(dupCmd, validDir) == null, "GetDataDirFromMainCommandLine must reject duplicates");
+            string quotedFlagCmd = "\"C:\\Apps\\Antigravity\\Antigravity.exe\" \"--user-data-dir=" + validDir + "\"";
+            Assert(LanguageServerQuota.DoesCommandLinesUseProfile(new[] { quotedFlagCmd }, validDir, false) == false, "Whole-flag quoted --user-data-dir must fail closed");
+            string quotedSeparateCmd = "\"C:\\Apps\\Antigravity\\Antigravity.exe\" \"--user-data-dir\" \"" + validDir + "\"";
+            Assert(LanguageServerQuota.DoesCommandLinesUseProfile(new[] { quotedSeparateCmd }, validDir, true) == false, "Quoted flag name --user-data-dir must fail closed");
+            Assert(LanguageServerQuota.GetDataDirFromMainCommandLine(quotedSeparateCmd, validDir) == null, "GetDataDirFromMainCommandLine must reject quoted flag name");
+            string relCmd = "\"C:\\Apps\\Antigravity\\Antigravity.exe\" --user-data-dir=relative\\dir";
+            Assert(LanguageServerQuota.GetDataDirFromMainCommandLine(relCmd, validDir) == null, "Relative --user-data-dir must be rejected");
+            Assert(LanguageServerQuota.DoesCommandLinesUseProfile(new[] { relCmd }, validDir, false) == false, "Relative --user-data-dir must return false");
+            string driveRelCmd = "\"C:\\Apps\\Antigravity\\Antigravity.exe\" --user-data-dir=\\Antigravity";
+            Assert(LanguageServerQuota.GetDataDirFromMainCommandLine(driveRelCmd, validDir) == null, "Drive-relative --user-data-dir must be rejected");
+
+            // 5b. Normalize duplicate 64-char IDs must stay distinct after SanitizeProfileId
+            string longId = new string('a', 64);
+            string dupNormDir = NewSubDir(root, "cycle4-norm");
+            var dupStore = new ProfileStore(dupNormDir);
+            var dupCfg = new SwitcherConfig
+            {
+                ActiveProfileId = "default",
+                Profiles = new List<ProfileItem>
+                {
+                    new ProfileItem { Id = "default", Name = "Default", IsDefaultSystemProfile = true },
+                    new ProfileItem { Id = longId, Name = "Long 1" },
+                    new ProfileItem { Id = longId, Name = "Long 2" }
+                }
+            };
+            dupStore.SaveAtomic(dupCfg);
+            SwitcherConfig reloadedDup = dupStore.TryReloadExisting();
+            Assert(reloadedDup.Profiles.Count == 3, "All 3 profiles must survive Normalize");
+            string s1 = ProfileStore.SanitizeProfileId(reloadedDup.Profiles[1].Id);
+            string s2 = ProfileStore.SanitizeProfileId(reloadedDup.Profiles[2].Id);
+            Assert(!string.Equals(s1, s2, StringComparison.OrdinalIgnoreCase), "Duplicate 64-char IDs must not collide after SanitizeProfileId");
+            Assert(reloadedDup.Profiles[1].Id.Length <= 64 && reloadedDup.Profiles[2].Id.Length <= 64, "Normalized IDs must stay <= 64 chars");
+
+            // 6. Portable replace script includes PS 2.0-compatible SHA-256 helper and reparse-safe cleanup
+            string psScript = UpdateChecker.BuildPortableReplaceScriptFromEnv();
+            Assert(psScript.Contains("Get-AgySha256") && psScript.Contains("$sha.Clear()") && psScript.Contains("$fs.Close()"), "Portable replace script must include PS 2.0-safe Get-AgySha256");
+            Assert(psScript.Contains("Test-HasReparsePoint"), "Portable replace script must include Test-HasReparsePoint guard");
+            Assert(!psScript.Contains("$sha.Dispose()"), "Portable replace script must not call $sha.Dispose() on PS 2.0");
         }
     }
 }
